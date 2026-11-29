@@ -1388,6 +1388,7 @@ class ModelProxy {
     );
     final client = await _upstream();
     final upstreamRequest = await client.postUrl(url);
+    upstreamRequest.followRedirects = followRedirects;
     final key = await _key(provider.id);
     upstreamHeaders(provider, key).forEach(upstreamRequest.headers.set);
     customUpstreamHeaders(
@@ -1419,7 +1420,8 @@ class ModelProxy {
       answer.statusCode,
       UsageTraceMessage.headersOf(answer.headers.forEach),
     );
-    if (answer.statusCode >= 400) {
+    if (answer.statusCode >= 400 ||
+        !followRedirects && answer.statusCode >= 300) {
       final text = await utf8.decodeStream(answer);
       meter?.trace?.upstreamText(text);
       if (search != null) {
