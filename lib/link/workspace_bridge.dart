@@ -32,6 +32,7 @@ import '../workspace/workspace.dart';
 import 'chat_codec.dart';
 import 'interaction_codec.dart';
 import 'link_quota.dart';
+import 'screen_host_service.dart';
 
 /// A project's files, on its host, and how it spells their paths.
 typedef ProjectFiles = ({IdeFileService files, p.Context paths});
@@ -87,6 +88,7 @@ class WorkspaceBridge {
     this.customizations,
     this.bots,
     this.quota,
+    this.screenHost,
     this.throttle = const Duration(milliseconds: 150),
     this.outputEvery = const Duration(milliseconds: 500),
     this.acks = false,
@@ -130,6 +132,9 @@ class WorkspaceBridge {
   /// The conversations' quota; none told without.
   final LinkQuota? quota;
 
+  /// Remote screen host service; none told without.
+  final ScreenHostService? screenHost;
+
   /// How often a phone hears of changes at most: a turn's text streams in
   /// many more times than that.
   final Duration throttle;
@@ -167,6 +172,7 @@ class WorkspaceBridge {
     workspace.addListener(_stateChanged);
     bots?.addListener(_stateChanged);
     bots?.groups.addListener(_groupsChanged);
+    screenHost?.addListener(_stateChanged);
     _events = peer.events.listen(_event);
     unawaited(peer.done.then((_) => dispose()));
   }
@@ -184,6 +190,7 @@ class WorkspaceBridge {
     workspace.removeListener(_stateChanged);
     bots?.removeListener(_stateChanged);
     bots?.groups.removeListener(_groupsChanged);
+    screenHost?.removeListener(_stateChanged);
     unawaited(_events?.cancel());
     _events = null;
     _stateTimer?.cancel();
@@ -357,6 +364,7 @@ class WorkspaceBridge {
         if (bots?.groups case final groups?)
           for (final group in groups.groups) _linkGroup(groups, group),
       ],
+      screen: screenHost?.capability(),
     );
   }
 
@@ -1009,6 +1017,38 @@ class WorkspaceBridge {
           throw LinkRemoteException(LinkErrors.notFound, 'No icon $id');
         }
         return {'kind': image.kind.name, 'data': base64Encode(image.bytes)};
+      case LinkMethods.screenStatus:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        return host.getStatus();
+      case LinkMethods.screenClipboardRead:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        return {'text': await host.readClipboard()};
+      case LinkMethods.screenClipboardWrite:
+        final host = screenHost;
+        if (host == null) {
+          throw const LinkRemoteException(
+            LinkErrors.unsupported,
+            'Remote screen is not supported',
+          );
+        }
+        final text = params['text'] as String? ?? '';
+        final ok = await host.writeClipboard(
+          text,
+          paste: params['paste'] == true,
+        );
+        return {'ok': ok};
     }
     throw LinkRemoteException('unknown', 'No such request: $method');
   }
