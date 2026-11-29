@@ -16,6 +16,8 @@ import '../claude_code/control_channel.dart';
 import 'acp_to_claude.dart';
 import 'agy_context.dart';
 import 'agy_runtime.dart';
+import 'agy_runtime_io.dart' show LocalAgyRuntime;
+import 'agy_search_log.dart';
 import 'handoff.dart';
 
 /// A session on Google's Antigravity CLI (`agy acp`), spoken to as Claude
@@ -30,8 +32,14 @@ import 'handoff.dart';
 /// agy is started on the first message, not as the conversation opens, and
 /// ended once idle a while; started again, it resumes its session.
 class AgyTransport implements ClaudeCodeTransport {
-  AgyTransport._(this.launch, this._runtime, this._store, this._environment) {
-    _mode = launch.permissionMode ?? 'default';
+  AgyTransport._(
+    this.launch,
+    this._runtime,
+    this._store,
+    this._environment,
+    this._brainDir,
+  ) {
+    _setLocalMode(launch.permissionMode ?? 'default');
     _model = launch.model;
     _effort = launch.effort;
     _sdkServers = [...launch.sdkServers];
@@ -100,10 +108,12 @@ class AgyTransport implements ClaudeCodeTransport {
   final AgyRuntime _runtime;
   final SessionStore _store;
   final Map<String, String> _environment;
+  final String? _brainDir;
 
   static Future<ClaudeCodeTransport> start(
     ClaudeLaunch launch, {
     AgyRuntime? runtime,
+    @visibleForTesting String? brainDir,
   }) async {
     if (!Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
@@ -133,7 +143,16 @@ class AgyTransport implements ClaudeCodeTransport {
           );
     // Booted while the user writes, for the first message to go at once.
     runtime.warm();
-    return AgyTransport._(launch, runtime, store, environment);
+    return AgyTransport._(
+      launch,
+      runtime,
+      store,
+      environment,
+      brainDir ??
+          (runtime is LocalAgyRuntime
+              ? p.join(runtime.home, 'antigravity-cli', 'brain')
+              : null),
+    );
   }
 
   /// What the kernel reads: asynchronous, as a process's output is.
@@ -156,7 +175,11 @@ class AgyTransport implements ClaudeCodeTransport {
   /// the app's MCP servers.
   late final ControlChannel _kernel = ControlChannel(_emit);
 
-  late String _mode;
+  String _mode = 'default';
+  String _modeBeforePlan = 'default';
+  String _acpMode = 'default';
+  String? _requestedAcpMode;
+  Future<void>? _modeSync;
   String? _model;
   String? _effort;
   List<String> _sdkServers = const [];
@@ -180,7 +203,7 @@ class AgyTransport implements ClaudeCodeTransport {
       case 'control_response':
         _kernel.receive(message);
       case 'user':
-        if (_steer(message)) return;
+        if (_queue.isEmpty && _steer(message)) return;
         _queue.add(message);
         _next();
     }
@@ -228,7 +251,8 @@ class AgyTransport implements ClaudeCodeTransport {
           'applied': {'model': _model, 'effort': _effort},
         });
       case 'set_permission_mode':
-        _mode = request['mode'] as String? ?? _mode;
+        _setLocalMode(request['mode'] as String? ?? _mode);
+        await _syncMode();
         _respond(id, {'mode': _mode});
       case 'interrupt':
         _respond(id);
@@ -288,11 +312,16 @@ class AgyTransport implements ClaudeCodeTransport {
           .toList();
 
   /// The user's message [uuid] kept, and told as taken up.
-  void _takeUp(String uuid, List<Map<String, Object?>> content) {
+  void _takeUp(
+    String uuid,
+    List<Map<String, Object?>> content, {
+    bool localOnly = false,
+  }) {
     final entry = _store.append({
       'type': 'user',
       'message': {'role': 'user', 'content': content},
       'uuid': uuid,
+      if (localOnly) 'agyLocalOnly': true,
     });
     _emit({
       'type': 'user',
@@ -328,20 +357,26 @@ class AgyTransport implements ClaudeCodeTransport {
         !_open ||
         connection == null ||
         session == null ||
-        _asked.isNotEmpty) {
+        _asked.isNotEmpty ||
+        _queuedUpdates > 0 ||
+        turn.finishing ||
+        turn.compacting ||
+        turn.calls.any((id) => _calls[id]?.acp.running ?? false)) {
       return false;
     }
     final uuid = message['uuid'] as String? ?? newUuid();
     final content = _contentOf(message);
+    if (_slash(content)?.name case 'plan' || 'compact') return false;
     _closeOpen();
     _takeUp(uuid, content);
     turn
       ..begun = DateTime.now()
-      ..prompt = connection.request('session/prompt', {
-        'sessionId': session,
-        'prompt': _acpPrompt(content),
-      });
+      ..prompt = _prompt(connection, session, _acpPrompt(content));
     return true;
+  }
+
+  void _drainSteering() {
+    if (_queue.isNotEmpty && _steer(_queue.first)) _queue.removeAt(0);
   }
 
   Future<void> _run(Map<String, Object?> message) async {
@@ -349,6 +384,15 @@ class AgyTransport implements ClaudeCodeTransport {
     final turn = _turn = _Turn(uuid);
     _idleTimer?.cancel();
     final content = _contentOf(message);
+    final slash = _slash(content);
+    turn.compacting = slash?.name == 'compact';
+    turn.planning = slash?.name == 'plan';
+    final beforeUsed = _used;
+    final barePlan =
+        turn.planning &&
+        slash!.args.isEmpty &&
+        !content.any((block) => block['type'] == 'image');
+    if (turn.planning) _setLocalMode('plan');
     _emit({
       'type': 'system',
       'subtype': 'init',
@@ -364,10 +408,25 @@ class AgyTransport implements ClaudeCodeTransport {
       'state': 'running',
     });
     // What agy has not seen: the conversation as it was before this.
-    final before = [..._store.chain];
-    _takeUp(uuid, content);
+    final before = [
+      for (final entry in _store.chain)
+        if (entry['agyLocalOnly'] != true) entry,
+    ];
+    _takeUp(uuid, content, localOnly: barePlan);
+    if (turn.planning) {
+      _emit({'type': 'system', 'subtype': 'status', 'permissionMode': 'plan'});
+    }
+    if (barePlan) {
+      await _syncMode();
+      _endTurn(turn, interrupted: turn.cancelled, localOnly: true);
+      return;
+    }
+    if (turn.compacting) {
+      _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
+    }
     String? error;
     String? stopReason;
+    var priorCheckpoints = 0;
     var checked = DateTime.now();
     final watchdog = Timer.periodic(checkEvery, (_) {
       final now = DateTime.now();
@@ -385,22 +444,45 @@ class AgyTransport implements ClaudeCodeTransport {
     });
     try {
       final session = await _session();
-      final handoff = handoffReminder(before, syncedUuid: _synced);
+      await _syncMode();
+      final connection = _connection;
+      final log = _searchLog ??= _sessionSearchLog(session);
+      await log?.refresh();
+      log?.discardResults();
+      priorCheckpoints = log?.checkpointCount ?? 0;
+      final transcript = turn.compacting
+          ? null
+          : await _writeHandoff(session, before);
+      if (_closed ||
+          turn.cancelled ||
+          connection == null ||
+          !identical(connection, _connection)) {
+        throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+      }
+      final handoff = turn.compacting
+          ? null
+          : handoffReminder(
+              before,
+              syncedUuid: _synced,
+              transcriptFile: transcript,
+              sessionFile: _store.file,
+            );
       if (handoff != null) _handedOff += agyTokens(handoff);
-      turn.prompt = _connection!.request('session/prompt', {
-        'sessionId': session,
-        'prompt': [
-          if (handoff != null) {'type': 'text', 'text': handoff},
-          ..._acpPrompt(content),
-        ],
-      });
+      turn.prompt = _prompt(
+        connection,
+        session,
+        _acpPrompt(content, handoff: handoff),
+      );
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
         final prompt = turn.prompt!;
         final response = await prompt;
-        _usageOf(response['usage']);
+        await _updates;
+        if (response is Map<String, Object?>) _usageOf(response['usage']);
         if (!identical(prompt, turn.prompt)) continue;
-        stopReason = response['stopReason'] as String?;
+        turn.finishing = true;
+        if (response is AcpError) throw response;
+        stopReason = (response as Map)['stopReason'] as String?;
         break;
       }
     } on AgyUnavailable catch (unavailable) {
@@ -417,13 +499,32 @@ class AgyTransport implements ClaudeCodeTransport {
     } finally {
       watchdog.cancel();
     }
+    turn.finishing = true;
+    await _updates;
     _closeOpen();
-    final interrupted = turn.cancelled || stopReason == 'cancelled';
+    var interrupted = turn.cancelled || stopReason == 'cancelled';
     _settleCalls(interrupted: interrupted || error != null);
+    var compacted = false;
+    if (!interrupted && error == null && !_closed) {
+      await _presentPlan(turn);
+      await _searchLog?.refresh();
+      if (!turn.cancelled && !_closed) {
+        final log = _searchLog;
+        if (log != null && log.checkpointCount > priorCheckpoints) {
+          _recordCompaction(turn, beforeUsed, log.lastCheckpoint);
+          compacted = true;
+        } else if (turn.compacting && !turn.emittedText) {
+          _recordCompaction(turn, beforeUsed, null);
+          compacted = true;
+        }
+      }
+    }
+    if (_closed) return;
+    interrupted |= turn.cancelled;
     if (interrupted) {
       _appendUser('[Request interrupted by user]');
     }
-    if (error == null && _agySession != null) {
+    if (error == null && _agySession != null && _open) {
       _synced = _store.leaf;
       _store.note({
         'type': syncType,
@@ -434,7 +535,41 @@ class AgyTransport implements ClaudeCodeTransport {
         'size': ?_size,
       });
     }
+    if (turn.compacting) {
+      _emit({'type': 'system', 'subtype': 'status', 'status': null});
+    }
+    _endTurn(
+      turn,
+      interrupted: interrupted,
+      error: error,
+      localOnly: turn.compacting && compacted && !turn.emittedText,
+    );
+  }
+
+  Future<Object> _prompt(
+    AcpConnection connection,
+    String session,
+    List<Map<String, Object?>> content,
+  ) async {
+    try {
+      return await connection.request('session/prompt', {
+        'sessionId': session,
+        'prompt': content,
+      });
+    } on AcpError catch (error) {
+      // A replacement prompt can finish while the previous response is pending.
+      return error;
+    }
+  }
+
+  void _endTurn(
+    _Turn turn, {
+    required bool interrupted,
+    String? error,
+    bool localOnly = false,
+  }) {
     _turn = null;
+    if (_closed) return;
     final size = _size;
     _emit({
       'type': 'result',
@@ -445,11 +580,11 @@ class AgyTransport implements ClaudeCodeTransport {
       'result': ?error,
       'duration_ms': DateTime.now().difference(turn.begun).inMilliseconds,
       'usage': {
-        'input_tokens': turn.inputTokens ?? _used ?? 0,
-        'output_tokens': turn.outputTokens ?? 0,
-        'cache_read_input_tokens': turn.cacheRead,
-        'cache_creation_input_tokens': turn.cacheWrite,
-        'reasoning_tokens': turn.thought,
+        'input_tokens': localOnly ? 0 : turn.inputTokens ?? _used ?? 0,
+        'output_tokens': localOnly ? 0 : turn.outputTokens ?? 0,
+        'cache_read_input_tokens': localOnly ? 0 : turn.cacheRead,
+        'cache_creation_input_tokens': localOnly ? 0 : turn.cacheWrite,
+        'reasoning_tokens': localOnly ? 0 : turn.thought,
       },
       if (_model case final model?)
         'modelUsage': {
@@ -465,11 +600,60 @@ class AgyTransport implements ClaudeCodeTransport {
     _next();
   }
 
-  /// [content] (Claude's blocks) as ACP's.
-  static List<Map<String, Object?>> _acpPrompt(
+  static ({int index, String name, String args})? _slash(
     List<Map<String, Object?>> content,
-  ) => [
-    for (final block in content)
+  ) {
+    for (var index = content.length - 1; index >= 0; index--) {
+      final block = content[index];
+      if (block case {'type': 'text', 'text': final String text}) {
+        final trimmed = text.trim();
+        if (trimmed.isEmpty || trimmed.startsWith('<system-reminder>')) {
+          continue;
+        }
+        final command = RegExp(r'^/([\w-]+)(?:\s+([\s\S]*))?$')
+            .firstMatch(trimmed);
+        if (command == null) return null;
+        return (
+          index: index,
+          name: command[1]!.toLowerCase(),
+          args: command[2] ?? '',
+        );
+      }
+    }
+    return null;
+  }
+
+  /// ACP dispatches slash commands only when they start the prompt.
+  static List<Map<String, Object?>> _acpPrompt(
+    List<Map<String, Object?>> content, {
+    String? handoff,
+  }) {
+    final slash = _slash(content);
+    if (slash == null) {
+      return [
+        if (handoff != null) {'type': 'text', 'text': handoff},
+        for (final block in content) ?_acpBlock(block),
+      ];
+    }
+    return [
+      {
+        'type': 'text',
+        'text': (content[slash.index]['text'] as String).trimLeft(),
+      },
+      if (handoff != null) {'type': 'text', 'text': '\n$handoff'},
+      for (final (index, block) in content.indexed)
+        if (index != slash.index)
+          if (_acpBlock(block) case final mapped?)
+            if (mapped['text'] case final String text) ...[
+              if (slash.name != 'compact' ||
+                  !text.trimLeft().startsWith('<system-reminder>'))
+                {'type': 'text', 'text': '\n$text'},
+            ] else
+              mapped,
+    ];
+  }
+
+  static Map<String, Object?>? _acpBlock(Map<String, Object?> block) =>
       switch (block) {
         {'type': 'text', 'text': final String text} => {
           'type': 'text',
@@ -485,8 +669,77 @@ class AgyTransport implements ClaudeCodeTransport {
         } =>
           {'type': 'image', 'mimeType': type, 'data': data},
         _ => null,
+      };
+
+  Future<String?> _writeHandoff(
+    String session,
+    List<Map<String, Object?>> before,
+  ) async {
+    final directory = _brainSession(session);
+    if (directory == null || !launch.persist) return null;
+    final transcript = handoffTranscript(before, syncedUuid: _synced);
+    if (transcript == null) return null;
+    try {
+      final scratch = await Directory(p.join(directory, 'scratch'))
+          .create(recursive: true);
+      final file = await File(p.join(scratch.path, 'handoff-${newUuid()}.md'))
+          .writeAsString(transcript);
+      return file.path;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  void _recordCompaction(_Turn turn, int? beforeUsed, String? summary) {
+    final trigger = turn.compacting ? 'manual' : 'auto';
+    final previous = beforeUsed ?? turn.compactInput;
+    _handedOff = 0;
+    int? afterUsed;
+    if (summary != null && previous != null && previous > 0) {
+      final categories = _contextUsage()['categories'] as List;
+      final base = categories
+          .whereType<Map>()
+          .where((item) => item['kind'] == 'used' && item['name'] != 'Messages')
+          .fold<int>(0, (total, item) => total + (item['tokens'] as int));
+      final estimated = base + agyTokens(summary);
+      if (estimated < previous) _used = afterUsed = estimated;
+    }
+    String? uuid;
+    if (summary != null) {
+      final boundary = _store.append({
+        'type': 'system',
+        'subtype': 'compact_boundary',
+        'content': 'Conversation compacted',
+        'isMeta': false,
+        'level': 'info',
+        'parentUuid': null,
+        'logicalParentUuid': _store.leaf,
+        'compactMetadata': {
+          'trigger': trigger,
+          'preTokens': ?previous,
+          'contextWindow': ?_size,
+        },
+      });
+      uuid = boundary['uuid'] as String?;
+      _store.append({
+        'type': 'user',
+        'message': {'role': 'user', 'content': summary},
+        'isCompactSummary': true,
+        'isVisibleInTranscriptOnly': true,
+      });
+    }
+    _emit({
+      'type': 'system',
+      'subtype': 'compact_boundary',
+      'uuid': uuid ?? newUuid(),
+      'compact_metadata': {
+        'trigger': trigger,
+        'pre_tokens': ?previous,
+        'post_tokens': ?afterUsed,
+        'context_window': ?_size,
       },
-  ].nonNulls.toList();
+    });
+  }
 
   static String _said(String message, Object? data) => switch (data) {
     final String detail when detail.isNotEmpty => '$message: $detail',
@@ -617,35 +870,45 @@ class AgyTransport implements ClaudeCodeTransport {
   Future<String> _startSession() async {
     _dropConnection();
     final transport = await _runtime.start(launch.cwd);
-    final connection = _connection = AcpConnection(
+    if (_closed || _turn?.cancelled == true) {
+      transport.close();
+      throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
+    }
+    late final AcpConnection connection;
+    connection = _connection = AcpConnection(
       transport,
-      onRequest: _agentRequest,
-      onNotification: _notification,
+      onRequest: (method, params) => _agentRequest(connection, method, params),
+      onNotification: (method, params) =>
+          _notification(connection, method, params),
     );
     unawaited(
       connection.exited.then((_) {
         if (identical(_connection, connection)) _dropConnection();
       }),
     );
-    await connection.request('initialize', agyHello);
+    final hello = await connection.request('initialize', agyHello);
+    _commandsOf(hello);
     final base = <String, Object?>{
       'cwd': launch.cwd,
       'mcpServers': await _mcpServers(),
       if (launch.directories.isNotEmpty)
         'additionalDirectories': launch.directories,
     };
-    var resumed = false;
+    Map<String, Object?>? sessionInfo;
     if ((_agySession, _synced) case (final id?, final synced?)
         when _onChain(synced)) {
       try {
-        await connection.request('session/resume', {...base, 'sessionId': id});
-        resumed = true;
+        sessionInfo = await connection.request('session/resume', {
+          ...base,
+          'sessionId': id,
+        });
+        _commandsOf(sessionInfo);
       } on AcpError catch (error) {
         if (error.closed) rethrow;
         // Gone (deleted, another account's): a new one, told all of it.
       }
     }
-    if (!resumed) {
+    if (sessionInfo == null) {
       final started = await connection.request('session/new', {
         ...base,
         '_meta': {
@@ -654,7 +917,11 @@ class AgyTransport implements ClaudeCodeTransport {
           },
         },
       });
+      sessionInfo = started;
       _agySession = started['sessionId'] as String?;
+      _searchLog = null;
+      _calls.clear();
+      _childParents.clear();
       _synced = null;
       _handedOff = 0;
       _used = null;
@@ -662,6 +929,13 @@ class AgyTransport implements ClaudeCodeTransport {
       if (_agySession == null) {
         throw const AcpError(-32603, 'Antigravity started no session');
       }
+    }
+    if (sessionInfo['modes'] case {'currentModeId': final String mode}) {
+      _acpMode = mode;
+    }
+    while (_earlyUpdates.isNotEmpty) {
+      final (session, update) = _earlyUpdates.removeAt(0);
+      if (session == _agySession) await _handleUpdate(update);
     }
     _open = true;
     await _applyOption('model', _model);
@@ -695,6 +969,55 @@ class AgyTransport implements ClaudeCodeTransport {
     } on Object {
       return const ForeignBrief();
     }
+  }
+
+  void _setLocalMode(String mode) {
+    if (mode != 'plan') _modeBeforePlan = mode;
+    _mode = mode;
+  }
+
+  Future<void> _syncMode() {
+    final previous = _modeSync ?? Future<void>.value();
+    late final Future<void> next;
+    next = previous
+        .then((_) async {
+          final connection = _connection;
+          final session = _agySession;
+          final target = _mode == 'plan' ? 'plan' : 'default';
+          if (!_open ||
+              connection == null ||
+              session == null ||
+              target == _acpMode) {
+            return;
+          }
+          _requestedAcpMode = target;
+          try {
+            await connection.request('session/set_mode', {
+              'sessionId': session,
+              'modeId': target,
+            });
+            if (identical(connection, _connection)) _acpMode = target;
+          } on AcpError {
+            // Older builds may only apply the local permission checks.
+          } finally {
+            _requestedAcpMode = null;
+          }
+        })
+        .whenComplete(() {
+          if (identical(_modeSync, next)) _modeSync = null;
+        });
+    return _modeSync = next;
+  }
+
+  void _onModeUpdate(String mode) {
+    _acpMode = mode;
+    if (!_open ||
+        _requestedAcpMode != null ||
+        (mode == 'plan') == (_mode == 'plan')) {
+      return;
+    }
+    _setLocalMode(mode == 'plan' ? 'plan' : _modeBeforePlan);
+    _emit({'type': 'system', 'subtype': 'status', 'permissionMode': _mode});
   }
 
   Future<void> _applyOption(String id, String? value) async {
@@ -779,7 +1102,9 @@ class AgyTransport implements ClaudeCodeTransport {
       if (conversation != null && conversation != _agySession) return;
       final name = 'mcp__${server}__${params['name']}';
       final call = _calls.values
-          .where((c) => c.told && !c.done && c.mcpResult == null)
+          .where(
+            (c) => c.parent == null && c.told && !c.done && c.mcpResult == null,
+          )
           .where((c) => c.name == name)
           .firstOrNull;
       call?.mcpResult = result.cast();
@@ -791,6 +1116,8 @@ class AgyTransport implements ClaudeCodeTransport {
     final connection = _connection;
     _connection = null;
     _open = false;
+    _acpMode = 'default';
+    _earlyUpdates.clear();
     connection?.close();
   }
 
@@ -805,7 +1132,8 @@ class AgyTransport implements ClaudeCodeTransport {
     _idleTimer?.cancel();
     _idleTimer = Timer(idleFor, () {
       // Commands it left running in the background keep it.
-      if (_turn != null || _calls.values.any((c) => c.acp.running)) {
+      if (_turn != null ||
+          _calls.values.any((c) => c.parent == null && c.acp.running)) {
         _idleSoon();
         return;
       }
@@ -821,10 +1149,23 @@ class AgyTransport implements ClaudeCodeTransport {
   final List<({String tool, String? content})> _allowed = [];
 
   Future<Object?> _agentRequest(
+    AcpConnection connection,
     String method,
     Map<String, Object?> params,
   ) async {
-    if (method == 'elicitation/create') return _elicit(params);
+    final turn = _turn;
+    await _updates;
+    final foreign =
+        params['sessionId'] != null && params['sessionId'] != _agySession;
+    bool active() =>
+        identical(connection, _connection) &&
+        identical(turn, _turn) &&
+        turn?.cancelled == false &&
+        !turn!.finishing;
+    if (method == 'elicitation/create') {
+      if (!active() || foreign) return const {'action': 'cancel'};
+      return _elicit(params);
+    }
     if (method != 'session/request_permission') {
       throw AcpError(-32601, 'Method not found: $method');
     }
@@ -845,6 +1186,7 @@ class AgyTransport implements ClaudeCodeTransport {
         : {
             'outcome': {'outcome': 'selected', 'optionId': id},
           };
+    if (!active() || foreign) return selected(null);
     final update = (params['toolCall'] as Map?)?.cast<String, Object?>();
     // Not a tool to approve: a question (a subagent's), its options the
     // answers.
@@ -883,26 +1225,38 @@ class AgyTransport implements ClaudeCodeTransport {
       return selected(labels[picked]);
     }
     final call = update == null ? null : _toolCall(update);
-    if (call == null || _turn?.cancelled != false) return selected(null);
-    _closeOpen();
+    if (call == null) return selected(null);
+    if (call.parent == null) _closeOpen();
     _tell(call);
     final allowed = await _allows(call);
+    if (!active()) return selected(null);
     if (!allowed) return selected(reject);
     // An edit allowed: the edit watch told before it lands.
-    if (call.edits && !call.preHooked) {
+    if (call.parent == null &&
+        call.edits &&
+        !call.preHooked &&
+        _brainArtifact(call) == null) {
       call.preHooked = true;
       await _hook('PreToolUse', call);
     }
-    return selected(allow);
+    return selected(active() ? allow : null);
   }
 
   /// Whether [call] may go ahead: as the mode says, else as the user does.
   Future<bool> _allows(_Call call) async {
     final input = call.input;
+    if (call.edits && (_brainArtifact(call) != null || _isAutoMemory(call))) {
+      return true;
+    }
+    if (_mode == 'plan' &&
+        (call.edits || call.acp.kind == 'delete' || call.acp.kind == 'move')) {
+      return false;
+    }
     if (_mode == 'bypassPermissions') return true;
-    if (call.edits && _isAutoMemory(call)) return true;
     if (call.edits && (_mode == 'acceptEdits' || _mode == 'auto')) return true;
-    if (call.acp.kind case 'read' || 'search' || 'fetch') return true;
+    if (call.acp.kind case 'read' || 'search' || 'fetch' || 'think') {
+      return true;
+    }
     final command = input['command'] as String?;
     for (final rule in _allowed) {
       if (rule.tool != call.name) continue;
@@ -934,14 +1288,19 @@ class AgyTransport implements ClaudeCodeTransport {
       ],
     });
     if (answer == null || answer['behavior'] != 'allow') {
-      if (call.edits) await _hook('PermissionDenied', call);
+      if (call.parent == null && call.edits) {
+        await _hook('PermissionDenied', call);
+      }
       return false;
     }
     for (final raw in answer['updatedPermissions'] as List? ?? const []) {
       if (raw is! Map) continue;
       switch (raw['type']) {
         case 'setMode':
-          if (raw['mode'] case final String mode) _mode = mode;
+          if (raw['mode'] case final String mode) {
+            _setLocalMode(mode);
+            unawaited(_syncMode());
+          }
         case 'addRules' || 'replaceRules' when raw['behavior'] == 'allow':
           for (final rule in raw['rules'] as List? ?? const []) {
             if (rule case {'toolName': final String tool}) {
@@ -955,6 +1314,34 @@ class AgyTransport implements ClaudeCodeTransport {
     }
     return true;
   }
+
+  String? _brainArtifact(_Call call) {
+    final brain = _brainDir;
+    final session = _agySession;
+    final path =
+        call.input['file_path'] as String? ??
+        call.acp.diff?.path ??
+        call.acp.path;
+    if (brain == null || session == null || path == null || path.isEmpty) {
+      return null;
+    }
+    final target = _realPath(p.normalize(p.absolute(launch.cwd, path)));
+    final dir = _brainSession(session);
+    return dir != null && p.isWithin(dir, target) ? target : null;
+  }
+
+  bool _isPlanArtifact(String path) {
+    final name = p.basename(path).toLowerCase();
+    final directory = p.dirname(path);
+    return name.length > 3 &&
+        name.endsWith('.md') &&
+        name != 'task.md' &&
+        name != 'walkthrough.md' &&
+        directory == _realPath(p.join(_brainDir!, _agySession!));
+  }
+
+  bool _showsPlan(_Call call) =>
+      _mode == 'plan' || _turn?.planning == true || call.requestsFeedback;
 
   /// Whether [call] writes inside the project's auto memory folder, which
   /// the agent may always update without prompting.
@@ -970,7 +1357,6 @@ class AgyTransport implements ClaudeCodeTransport {
     final normalizedTarget = p.normalize(
       p.isAbsolute(target) ? target : p.join(launch.cwd, target),
     );
-    if (p.isWithin(normalizedDir, normalizedTarget)) return true;
     return p.isWithin(_realPath(normalizedDir), _realPath(normalizedTarget));
   }
 
@@ -978,12 +1364,10 @@ class AgyTransport implements ClaudeCodeTransport {
     try {
       return File(path).resolveSymbolicLinksSync();
     } on FileSystemException {
-      try {
-        final parent = Directory(p.dirname(path)).resolveSymbolicLinksSync();
-        return p.join(parent, p.basename(path));
-      } on FileSystemException {
-        return path;
-      }
+      final parent = p.dirname(path);
+      return parent == path
+          ? path
+          : p.join(_realPath(parent), p.basename(path));
     }
   }
 
@@ -1020,8 +1404,11 @@ class AgyTransport implements ClaudeCodeTransport {
     final form = AgyQuestionForm.of(params['requestedSchema']);
     if (_turn?.cancelled != false) return const {'action': 'cancel'};
     if (form == null) return const {'action': 'decline'};
-    _closeOpen();
-    final call = switch (params['toolCallId']) {
+    final toolCallId = params['toolCallId'];
+    if (toolCallId is! String || _childConversation(toolCallId) == null) {
+      _closeOpen();
+    }
+    final call = switch (toolCallId) {
       final String id => _calls[id],
       _ => null,
     };
@@ -1076,24 +1463,66 @@ class AgyTransport implements ClaudeCodeTransport {
 
   // --- What agy tells ---------------------------------------------------------------
 
-  void _notification(String method, Map<String, Object?> params) {
-    if (method != 'session/update') return;
-    if (params['sessionId'] != _agySession) return;
+  Future<void> _updates = Future<void>.value();
+  int _queuedUpdates = 0;
+  final List<(Object?, Map<String, Object?>)> _earlyUpdates = [];
+
+  void _notification(
+    AcpConnection connection,
+    String method,
+    Map<String, Object?> params,
+  ) {
+    if (_closed ||
+        method != 'session/update' ||
+        !identical(connection, _connection)) {
+      return;
+    }
     final update = (params['update'] as Map?)?.cast<String, Object?>();
     if (update == null) return;
+    final session = params['sessionId'];
+    if (!_open) {
+      if (update['sessionUpdate']
+          case 'available_commands_update' || 'current_mode_update') {
+        _earlyUpdates.add((session, update));
+      }
+      return;
+    }
+    if (session != _agySession) return;
     _turn?.heard = DateTime.now();
+    _queuedUpdates++;
+    _updates = _updates.then((_) async {
+      try {
+        if (!_closed && identical(connection, _connection)) {
+          await _handleUpdate(update);
+        }
+      } finally {
+        _queuedUpdates--;
+      }
+      if (update['sessionUpdate'] == 'tool_call_update') _drainSteering();
+    });
+  }
+
+  Future<void> _handleUpdate(Map<String, Object?> update) async {
     switch (update['sessionUpdate']) {
       case 'agent_message_chunk':
-        _chunk(_BlockKind.text, _text(update['content']));
+        final text = _text(update['content']);
+        if (text.trim().isNotEmpty) _turn?.emittedText = true;
+        _chunk(_BlockKind.text, text);
       case 'agent_thought_chunk':
         _chunk(_BlockKind.thinking, _text(update['content']));
       case 'tool_call' || 'tool_call_update':
-        _closeOpen();
         final call = _toolCall(update);
-        if (call != null) _progress(call);
+        if (call == null) return;
+        if (call.parent == null) _closeOpen();
+        await _progress(call);
       case 'plan':
         _closeOpen();
         _todos(update);
+      case 'current_mode_update':
+        if ((update['currentModeId'] ?? update['modeId'])
+            case final String mode) {
+          _onModeUpdate(mode);
+        }
       case 'usage_update':
         _usageOf(update);
       case 'session_info_update':
@@ -1111,15 +1540,7 @@ class AgyTransport implements ClaudeCodeTransport {
           }
         }
       case 'available_commands_update':
-        final before = jsonEncode(_commandList);
         _commandsOf(update);
-        // Told again as each session starts: the same, as a rule.
-        if (jsonEncode(_commandList) == before) return;
-        _emit({
-          'type': 'system',
-          'subtype': 'commands_changed',
-          'commands': _commandList,
-        });
     }
   }
 
@@ -1143,8 +1564,13 @@ class AgyTransport implements ClaudeCodeTransport {
     if (usage is! Map) return;
     final beforeUsed = _used;
     final beforeSize = _size;
+    final turn = _turn;
     if (usage['used'] case final num used when used > 0 || _used == null) {
-      _used = used.toInt();
+      if (turn?.compacting == true) {
+        turn!.compactInput ??= used.toInt();
+      } else {
+        _used = used.toInt();
+      }
     }
     if (usage['size'] case final num size when size > 0) {
       _size = size.toInt();
@@ -1158,7 +1584,6 @@ class AgyTransport implements ClaudeCodeTransport {
     }
     // A prompt's, added up: a turn the user folded a message into is
     // told in two prompts or more (see [_steer]).
-    final turn = _turn;
     if (turn == null) return;
     if (usage['inputTokens'] case final num input) {
       turn.inputTokens = (turn.inputTokens ?? 0) + input.toInt();
@@ -1177,27 +1602,97 @@ class AgyTransport implements ClaudeCodeTransport {
     }
   }
 
-  List<Map<String, Object?>> _commands = const [];
+  static const _builtInCommands = {
+    'plan': 'Create a step-by-step plan before implementing',
+    'goal': 'Run autonomously until the stated goal is verified',
+    'compact': 'Summarize conversation history to free context window',
+    'schedule': 'Run a recurring cron task or one-shot timer',
+    'browser': 'Browse the web or interact with shared browser tabs',
+    'grill-me': 'Align on design decisions through a short interview',
+    'teamwork': 'Run a coordinated team of subagents on a larger task',
+    'learn': 'Save a correction or workflow pattern for future tasks',
+    'boost': 'Deep planning, multiple perspectives, and rigorous checks',
+  };
+  static final _cachedCommands = Expando<List<Map<String, Object?>>>();
+  List<Map<String, Object?>>? _commands;
 
-  List<Map<String, Object?>> get _commandList => [
-    for (final command in _commands)
-      {
-        'name': command['name'],
-        'description': '${command['description'] ?? ''}',
-        'argumentHint': switch (command['input']) {
-          {'hint': final String hint} => hint,
-          _ => '',
-        },
+  List<Map<String, Object?>> get _commandList {
+    final commands =
+        _commands ??
+        _cachedCommands[_runtime] ??
+        [
+          for (final entry in _builtInCommands.entries)
+            {'name': entry.key, 'description': entry.value, 'builtin': true},
+        ];
+    final byName = {for (final command in commands) command['name']: command};
+    byName.putIfAbsent(
+      'plan',
+      () => {
+        'name': 'plan',
+        'description': _builtInCommands['plan'],
+        'builtin': true,
       },
-  ];
+    );
+    final brief = _toldBrief ??= _brief(prepareAutoMemory: false);
+    for (final skill in brief.skills) {
+      final name = skill.name.trim();
+      if (name.isEmpty || name.toLowerCase() == 'swarm') continue;
+      byName.putIfAbsent(name, () {
+        final description = skill.text.trim();
+        final prefix = '- $name:';
+        final withoutName = description.startsWith(prefix)
+            ? description.substring(prefix.length).trim()
+            : description;
+        final path = withoutName.lastIndexOf(' (');
+        return {
+          'name': name,
+          'description': path > 0 && withoutName.endsWith(')')
+              ? withoutName.substring(0, path)
+              : withoutName,
+          'builtin': false,
+        };
+      });
+    }
+    return byName.values.toList();
+  }
 
   void _commandsOf(Map<String, Object?> said) {
-    if (said['availableCommands'] case final List<Object?> commands) {
-      _commands = [
-        for (final command in commands)
-          if (command case {'name': final String _}) command.cast(),
-      ];
+    final commands = said['availableCommands'];
+    if (commands is! List) return;
+    final parsed = <String, Map<String, Object?>>{};
+    for (final command in commands) {
+      if (command case {'name': final String raw}) {
+        final trimmed = raw.trim();
+        final name = trimmed.startsWith('/') ? trimmed.substring(1) : trimmed;
+        if (name.isEmpty || name.toLowerCase() == 'swarm') continue;
+        parsed.putIfAbsent(
+          name,
+          () => {
+            'name': name,
+            'description': '${command['description'] ?? ''}',
+            'argumentHint': switch (command['input']) {
+              {'hint': final String hint} => hint,
+              _ => '',
+            },
+            'builtin': true,
+          },
+        );
+      }
     }
+    if (parsed.isEmpty) return;
+    final catalog = parsed.values.toList();
+    if (jsonEncode(catalog) == jsonEncode(_commands)) return;
+    _commands = catalog;
+    _cachedCommands[_runtime] = [
+      for (final command in catalog)
+        if (_builtInCommands.containsKey(command['name'])) command,
+    ];
+    if (_cachedCommands[_runtime]!.isEmpty) _cachedCommands[_runtime] = null;
+    _emit({
+      'type': 'system',
+      'subtype': 'commands_changed',
+      'commands': _commandList,
+    });
   }
 
   // --- Text and thoughts ----------------------------------------------------------
@@ -1285,16 +1780,32 @@ class AgyTransport implements ClaudeCodeTransport {
   };
 
   /// An answer's block, kept and told.
-  void _assistant(String id, List<Map<String, Object?>> content) {
+  void _assistant(
+    String id,
+    List<Map<String, Object?>> content, {
+    String? parent,
+    bool? planArtifact,
+  }) {
+    if (parent != null) {
+      _emit({
+        'type': 'assistant',
+        'message': _message(id, content),
+        'parent_tool_use_id': parent,
+        'uuid': newUuid(),
+      });
+      return;
+    }
     final entry = _store.append({
       'type': 'assistant',
       'message': _message(id, content),
+      'planArtifact': ?planArtifact,
     });
     _emit({
       'type': 'assistant',
       'message': entry['message'],
       'parent_tool_use_id': null,
       'uuid': entry['uuid'],
+      'planArtifact': ?planArtifact,
     });
   }
 
@@ -1311,24 +1822,82 @@ class AgyTransport implements ClaudeCodeTransport {
   // --- Tool calls -----------------------------------------------------------------
 
   final Map<String, _Call> _calls = {};
+  final Map<String, String> _childParents = {};
+  AgySearchLog? _searchLog;
+
+  String? _brainSession(String session) {
+    final brain = _brainDir;
+    if (brain == null ||
+        session.isEmpty ||
+        p.basename(session) != session ||
+        session == '..') {
+      return null;
+    }
+    final directory = _realPath(p.join(brain, session));
+    return p.isWithin(_realPath(brain), directory) ? directory : null;
+  }
+
+  AgySearchLog? _sessionSearchLog(String session) {
+    final directory = _brainSession(session);
+    return directory == null
+        ? null
+        : AgySearchLog(p.join(directory, '.system_generated'));
+  }
+
+  static final _childIdInOutput = RegExp(
+    r'conversation(?: id|Id)\s*[:=]\s*([0-9a-fA-F-]{36})',
+    caseSensitive: false,
+  );
+
+  static final _childPrefix = RegExp(
+    r'^([a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})[:/_]',
+  );
+
+  String? _childConversation(String id) {
+    final session = _childPrefix.firstMatch(id)?.group(1);
+    return session == _agySession ? null : session;
+  }
+
+  String _childParent(String conversation) =>
+      _childParents.putIfAbsent(conversation, () {
+        final unbound = _calls.values.where(
+          (call) =>
+              call.parent == null &&
+              call.name == 'Agent' &&
+              call.acp.running &&
+              !_childParents.containsValue(call.claudeId),
+        );
+        return unbound.length == 1
+            ? unbound.single.claudeId
+            : 'subagent:$conversation';
+      });
 
   _Call? _toolCall(Map<String, Object?> update) {
     final id = update['toolCallId'];
     if (id is! String) return null;
-    _turn?.calls.add(id);
-    final call = _calls.putIfAbsent(id, () => _Call(AcpToolCall(id)));
+    final call = _calls.putIfAbsent(id, () {
+      final child = _childConversation(id);
+      return _Call(
+        AcpToolCall(id),
+        parent: child == null ? null : _childParent(child),
+      );
+    });
+    if (!call.done && call.parent == null) _turn?.calls.add(id);
     call.acp.merge(update);
+    if (call.acp.input['ArtifactMetadata'] case {'RequestFeedback': true}) {
+      call.requestsFeedback = true;
+    }
     return call;
   }
 
   /// [call] as it goes: told once it is known what it does (an edit once
   /// its change is), its result once done.
-  void _progress(_Call call) {
+  Future<void> _progress(_Call call) async {
     if (!call.told &&
         (!call.edits || call.acp.diff != null || !call.acp.running)) {
       _tell(call);
     }
-    if (call.told && !call.acp.running && !call.done) _finish(call);
+    if (call.told && !call.acp.running && !call.done) await _finish(call);
   }
 
   void _tell(_Call call) {
@@ -1338,27 +1907,60 @@ class AgyTransport implements ClaudeCodeTransport {
       ..told = true
       ..name = use.name
       ..input = use.input;
-    _assistant(_messageId(), [
-      {
-        'type': 'tool_use',
-        'id': call.claudeId,
-        'name': use.name,
-        'input': use.input,
-      },
-    ]);
+    final artifact = call.edits && call.parent == null
+        ? _brainArtifact(call)
+        : null;
+    _assistant(
+      _messageId(),
+      [
+        {
+          'type': 'tool_use',
+          'id': call.claudeId,
+          'name': use.name,
+          'input': use.input,
+        },
+      ],
+      parent: call.parent,
+      planArtifact: artifact == null
+          ? null
+          : _isPlanArtifact(artifact) && _showsPlan(call),
+    );
   }
 
-  void _finish(_Call call) {
-    call.done = true;
+  Future<void> _finish(_Call call) async {
+    final connection = _connection;
+    final turn = _turn;
+    final log = _searchLog;
+    if (log != null &&
+        call.parent == null &&
+        call.name == 'WebSearch' &&
+        !call.acp.failed &&
+        (call.acp.output ?? '').isEmpty) {
+      final query = call.input['query'] as String? ?? '';
+      final recovered = await log.recover(
+        query,
+        () =>
+            !_closed &&
+            identical(connection, _connection) &&
+            turn?.cancelled != true,
+      );
+      if (recovered != null) call.acp.rawOutput = recovered;
+    }
+    if (_closed || !identical(connection, _connection)) return;
     String? fileText;
-    final diff = call.edits ? call.acp.diff : null;
-    if (diff != null) {
+    final artifact = call.edits && call.parent == null
+        ? _brainArtifact(call)
+        : null;
+    final path = artifact ?? (call.edits ? call.acp.diff?.path : null);
+    if (path != null) {
       try {
-        fileText = File(diff.path).readAsStringSync();
+        fileText = await File(path).readAsString();
       } on Object {
         // Gone, or not text: the patch numbered from its start.
       }
     }
+    if (_closed || !identical(connection, _connection)) return;
+    call.done = true;
     final result = claudeToolResult(
       call.acp,
       call.name,
@@ -1366,17 +1968,81 @@ class AgyTransport implements ClaudeCodeTransport {
       answers: call.answers,
       mcpResult: call.mcpResult,
     );
+    if (call.parent == null && call.name == 'Agent') {
+      final data = call.acp.rawOutput;
+      final child =
+          (data is Map
+              ? data['conversationId'] ?? data['conversation_id']
+              : null) ??
+          _childIdInOutput.firstMatch(call.acp.output ?? '')?.group(1);
+      if (child is String && child.isNotEmpty) {
+        _childParents[child] = call.claudeId;
+      }
+    }
     _result(
       call,
       result.content,
       isError: result.isError,
       structured: result.structured,
     );
-    if (call.edits) {
+    if (call.parent == null && call.edits && artifact == null) {
       unawaited(
         _hook(call.acp.failed ? 'PostToolUseFailure' : 'PostToolUse', call),
       );
     }
+    if (turn != null &&
+        artifact != null &&
+        !call.acp.failed &&
+        _isPlanArtifact(artifact) &&
+        _showsPlan(call)) {
+      final raw = call.acp.input;
+      final content =
+          fileText ??
+          raw['Content'] as String? ??
+          raw['CodeContent'] as String? ??
+          call.acp.diff?.newText;
+      if (turn.planPath != artifact) turn.planContent = null;
+      turn.planPath = artifact;
+      final previous = turn.planContent;
+      final old = (raw['Target'] ?? raw['TargetContent']) as String?;
+      turn.planContent =
+          content ??
+          (previous != null && old != null && old.isNotEmpty
+              ? previous.replaceFirst(
+                  old,
+                  '${raw['Replacement'] ?? raw['ReplacementContent'] ?? ''}',
+                )
+              : previous);
+    }
+  }
+
+  Future<void> _presentPlan(_Turn turn) async {
+    final path = turn.planPath;
+    if (path == null || _closed) return;
+    final input = <String, Object?>{
+      'planFilePath': path,
+      'plan': ?turn.planContent,
+    };
+    final call = _Call(AcpToolCall('exit_plan_${turn.uuid}'));
+    _assistant(_messageId(), [
+      {
+        'type': 'tool_use',
+        'id': call.claudeId,
+        'name': 'ExitPlanMode',
+        'input': input,
+      },
+    ]);
+    final reply = await _canUseTool({
+      'tool_name': 'ExitPlanMode',
+      'input': input,
+      'tool_use_id': call.claudeId,
+      'permission_suggestions': const [],
+    });
+    _result(
+      call,
+      reply?['message'] ?? 'Plan presented for review.',
+      isError: true,
+    );
   }
 
   /// [content] is text, or Claude's blocks (an MCP tool's image).
@@ -1386,26 +2052,29 @@ class AgyTransport implements ClaudeCodeTransport {
     bool isError = false,
     Map<String, Object?>? structured,
   }) {
-    final entry = _store.append({
-      'type': 'user',
-      'message': {
-        'role': 'user',
-        'content': [
-          {
-            'type': 'tool_result',
-            'tool_use_id': call.claudeId,
-            'content': content,
-            if (isError) 'is_error': true,
-          },
-        ],
-      },
-      'toolUseResult': ?structured,
-    });
+    final message = {
+      'role': 'user',
+      'content': [
+        {
+          'type': 'tool_result',
+          'tool_use_id': call.claudeId,
+          'content': content,
+          if (isError) 'is_error': true,
+        },
+      ],
+    };
+    final entry = call.parent == null
+        ? _store.append({
+            'type': 'user',
+            'message': message,
+            'toolUseResult': ?structured,
+          })
+        : null;
     _emit({
       'type': 'user',
-      'message': entry['message'],
-      'parent_tool_use_id': null,
-      'uuid': entry['uuid'],
+      'message': message,
+      'parent_tool_use_id': call.parent,
+      'uuid': entry?['uuid'] ?? newUuid(),
       'tool_use_result': ?structured,
     });
   }
@@ -1489,9 +2158,16 @@ class _Turn {
   DateTime heard = DateTime.now();
   bool cancelled = false;
   bool stalled = false;
+  bool planning = false;
+  bool finishing = false;
+  bool compacting = false;
+  bool emittedText = false;
+  int? compactInput;
+  String? planPath;
+  String? planContent;
 
   /// The prompt it waits on: the last sent.
-  Future<Map<String, Object?>>? prompt;
+  Future<Object>? prompt;
 
   /// The tool calls agy made in it, by id.
   final Set<String> calls = {};
@@ -1514,15 +2190,17 @@ class _Block {
 
 /// A tool call of agy's, and what it was told as.
 class _Call {
-  _Call(this.acp) : claudeId = claudeToolId(acp.id);
+  _Call(this.acp, {this.parent}) : claudeId = claudeToolId(acp.id);
 
   final AcpToolCall acp;
   final String claudeId;
+  final String? parent;
 
   /// Told as a tool_use; answered with its result.
   bool told = false;
   bool done = false;
   bool preHooked = false;
+  bool requestsFeedback = false;
   String name = '';
   Map<String, Object?> input = const {};
 

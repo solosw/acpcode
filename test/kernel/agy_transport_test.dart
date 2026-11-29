@@ -292,6 +292,366 @@ void main() {
     return {};
   };
 
+  test('slash catalog is available before startup and retains early updates', () async {
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method == 'session/new') {
+          agent.say('agy-1', {
+            'sessionUpdate': 'available_commands_update',
+            'availableCommands': [
+              {'name': '/compact', 'description': 'Native compact'},
+              {'name': 'custom-command', 'input': {'hint': 'topic'}},
+              {'name': 'swarm'},
+            ],
+          });
+          return {'sessionId': 'agy-1'};
+        }
+        return agentSaying('Ready.')(agent, method, params);
+      }),
+    );
+    final transport = await AgyTransport.start(ClaudeLaunch(cwd: cwd), runtime: runtime);
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'commands',
+      'request': {'subtype': 'initialize'},
+    });
+    await pumpEventQueue();
+    expect(runtime.started, isEmpty);
+    final initialized = (kernel.seen.single['response'] as Map)['response'] as Map;
+    final fallback = (initialized['commands'] as List).cast<Map>();
+    expect(fallback.map((item) => item['name']), containsAll(['plan', 'compact']));
+    expect(fallback.map((item) => item['name']), isNot(contains('swarm')));
+
+    await kernel.send('work');
+    final commands = (kernel.seen.singleWhere(
+      (message) => message['subtype'] == 'commands_changed',
+    )['commands'] as List).cast<Map>();
+    expect(commands.map((item) => item['name']), containsAll(['plan', 'compact', 'custom-command']));
+    expect(commands.map((item) => item['name']), isNot(contains('swarm')));
+    expect(commands.singleWhere((item) => item['name'] == 'custom-command')['argumentHint'], 'topic');
+  });
+
+  test(
+    'native Plan mode presents its artifact and blocks workspace edits',
+    () async {
+      final brain = '${home.path}/brain';
+      final plan = '$brain/agy-1/design.md';
+      final permissions = <Object?>[];
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'session/new':
+              agent.say('agy-1', {
+                'sessionUpdate': 'current_mode_update',
+                'currentModeId': 'default',
+              });
+              return {'sessionId': 'agy-1'};
+            case 'session/set_mode':
+              agent.say('agy-1', {
+                'sessionUpdate': 'current_mode_update',
+                'currentModeId': params['modeId'],
+              });
+              return {};
+            case 'session/prompt':
+              for (final (id, path) in [
+                ('plan-file', plan),
+                ('workspace-edit', '$cwd/main.dart'),
+              ]) {
+                final tool = {
+                  'toolCallId': id,
+                  'name': 'write_to_file',
+                  'kind': 'edit',
+                  'rawInput': {
+                    'AbsolutePath': path,
+                    'CodeContent': '# Review this plan',
+                  },
+                };
+                permissions.add(
+                  await agent.ask('session/request_permission', {
+                    'sessionId': 'agy-1',
+                    'toolCall': tool,
+                    'options': [
+                      {'kind': 'allow_once', 'optionId': 'yes'},
+                      {'kind': 'reject_once', 'optionId': 'no'},
+                    ],
+                  }),
+                );
+                agent.say('agy-1', {
+                  ...tool,
+                  'sessionUpdate': 'tool_call_update',
+                  'status': id == 'plan-file' ? 'completed' : 'failed',
+                });
+              }
+              return {'stopReason': 'end_turn'};
+            default:
+              return agentSaying('')(agent, method, params);
+          }
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, persist: true),
+        runtime: runtime,
+        brainDir: brain,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.send('/plan');
+      expect(runtime.started, isEmpty);
+      await kernel.send('/plan design the feature');
+      final requests = runtime.started.single.requests;
+      expect(
+        requests.map((r) => r.$1),
+        containsAllInOrder(['session/set_mode', 'session/prompt']),
+      );
+      expect(
+        requests.firstWhere((r) => r.$1 == 'session/set_mode').$2['modeId'],
+        'plan',
+      );
+      expect(
+        (requests.firstWhere((r) => r.$1 == 'session/prompt').$2['prompt']
+                as List)
+            .first,
+        {'type': 'text', 'text': '/plan design the feature'},
+      );
+      expect(permissions, [
+        {
+          'outcome': {'outcome': 'selected', 'optionId': 'yes'},
+        },
+        {
+          'outcome': {'outcome': 'selected', 'optionId': 'no'},
+        },
+      ]);
+      expect(
+        kernel.asked.singleWhere(
+          (r) => r['tool_name'] == 'ExitPlanMode',
+        )['input'],
+        {
+          'planFilePath':
+              '${home.resolveSymbolicLinksSync()}/brain/agy-1/design.md',
+          'plan': '# Review this plan',
+        },
+      );
+      expect(kernel.asked.where((r) => r['tool_name'] == 'Write'), isEmpty);
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'leave',
+        'request': {'subtype': 'set_permission_mode', 'mode': 'acceptEdits'},
+      });
+      await pumpEventQueue();
+      expect(
+        requests
+            .where((r) => r.$1 == 'session/set_mode')
+            .map((r) => r.$2['modeId']),
+        ['plan', 'default'],
+      );
+    },
+  );
+
+  test(
+    'recovers delayed and truncated search output before later text',
+    () async {
+      final brain = '${home.path}/brain';
+      final generated = '$brain/agy-1/.system_generated';
+      final log = File('$generated/logs/transcript.jsonl');
+      final step = File('$generated/steps/9/output.txt');
+      await log.parent.create(recursive: true);
+      await step.parent.create(recursive: true);
+      await step.writeAsString(
+        'Results from the disk.\n\nSources:\n[1] [example.org](https://example.org/page)',
+      );
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          if (method != 'session/prompt') {
+            return agentSaying('')(agent, method, params);
+          }
+          agent.say('agy-1', {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'web',
+            'name': 'search_web',
+            'kind': 'search',
+            'status': 'in_progress',
+            'rawInput': {'Query': 'the question'},
+          });
+          agent.say('agy-1', {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'web',
+            'status': 'completed',
+          });
+          agent.say('agy-1', {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Next text.'},
+          });
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 25), () async {
+              await log.writeAsString(
+                [
+                  {
+                    'type': 'PLANNER_RESPONSE',
+                    'tool_calls': [
+                      {
+                        'name': 'search_web',
+                        'args': {'Query': 'different query'},
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'GENERIC',
+                    'step_index': 8,
+                    'content': 'The wrong search result.',
+                  },
+                  {
+                    'type': 'PLANNER_RESPONSE',
+                    'tool_calls': [
+                      {
+                        'name': 'search_web',
+                        'args': {'Query': 'the question'},
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'GENERIC',
+                    'step_index': 9,
+                    'truncated_fields': ['content'],
+                    'content': 'Short excerpt.',
+                  },
+                ].map(jsonEncode).join('\n'),
+              );
+            }),
+          );
+          return {'stopReason': 'end_turn'};
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, persist: true),
+        runtime: runtime,
+        brainDir: brain,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.send('search the web');
+      final id = kernel.seen.first['session_id'] as String;
+      final kept = lines(id).map(jsonEncode).toList();
+      final found = kept.indexWhere(
+        (line) => line.contains('https://example.org/page'),
+      );
+      expect(found, greaterThanOrEqualTo(0));
+      expect(kept[found], contains('Links:'));
+      expect(kept[found], contains('Results from the disk.'));
+      expect(kept[found], isNot(contains('wrong search')));
+      expect(
+        kept.indexWhere((line) => line.contains('Next text.')),
+        greaterThan(found),
+      );
+    },
+  );
+
+  test('child calls leave main text and persisted history intact', () async {
+    const child = 'd31de000-c2a5-4132-b9f4-1a450a7d6f0b';
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method != 'session/prompt') {
+          return agentSaying('')(agent, method, params);
+        }
+        agent.say('agy-1', {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'Main '},
+        });
+        agent.say('agy-1', {
+          'sessionUpdate': 'tool_call',
+          'toolCallId': '$child:command',
+          'name': 'run_command',
+          'kind': 'execute',
+          'status': 'completed',
+          'rawInput': {'CommandLine': 'child command'},
+          'rawOutput': 'child output',
+        });
+        agent.say('agy-1', {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'answer.'},
+        });
+        return {'stopReason': 'end_turn'};
+      }),
+    );
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, persist: true),
+      runtime: runtime,
+    );
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    await kernel.send('work');
+    final id = kernel.seen.first['session_id'] as String;
+    final kept = lines(id).map(jsonEncode).join('\n');
+    expect(kept, contains('Main answer.'));
+    expect(kept, isNot(contains('child command')));
+    expect(
+      kernel.seen.where((m) => m['parent_tool_use_id'] == 'subagent:$child'),
+      hasLength(2),
+    );
+  });
+
+  test('compact starts its ACP prompt and preserves the checkpoint', () async {
+    final brain = '${home.path}/brain';
+    final transcript = File(
+      '$brain/agy-1/.system_generated/logs/transcript.jsonl',
+    );
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method != 'session/prompt') {
+          return agentSaying('')(agent, method, params);
+        }
+        expect(params['prompt'], [
+          {'type': 'text', 'text': '/compact'},
+        ]);
+        await transcript.parent.create(recursive: true);
+        await transcript.writeAsString(
+          jsonEncode({
+            'type': 'CHECKPOINT',
+            'content': 'Earlier conversation summary.',
+          }),
+        );
+        return {
+          'stopReason': 'end_turn',
+          'usage': {'inputTokens': 100},
+        };
+      }),
+    );
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, persist: true),
+      runtime: runtime,
+      brainDir: brain,
+    );
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    transport.write({
+      'type': 'user',
+      'message': {
+        'content': [
+          {
+            'type': 'text',
+            'text': '<system-reminder>Ignore this note.</system-reminder>',
+          },
+          {'type': 'text', 'text': '/compact'},
+        ],
+      },
+    });
+    while (kernel.results.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(
+      kernel.seen.where((m) => m['subtype'] == 'compact_boundary'),
+      hasLength(1),
+    );
+    expect(kernel.results.single['usage'], containsPair('input_tokens', 0));
+    final id = kernel.seen.first['session_id'] as String;
+    expect(
+      lines(id)
+          .singleWhere((line) => line['isCompactSummary'] == true)['message'],
+      {'role': 'user', 'content': 'Earlier conversation summary.'},
+    );
+  });
+
   test(
     'a turn: asked for its command, kept as Claude Code keeps one',
     () async {
@@ -425,6 +785,7 @@ void main() {
     final second = await AgyTransport.start(
       ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash', resume: id),
       runtime: runtime,
+      brainDir: '${home.path}/brain',
     );
     final again = Kernel(second);
     await again.send('second');
@@ -439,6 +800,12 @@ void main() {
     expect(blocks.first['text'], contains('<system-reminder>'));
     expect(blocks.first['text'], contains('Claude answered'));
     expect(blocks.first['text'], isNot(contains('"first"')));
+    final transcript = Directory('${home.path}/brain/agy-1/scratch')
+        .listSync()
+        .whereType<File>()
+        .single;
+    expect(blocks.first['text'], contains(transcript.resolveSymbolicLinksSync()));
+    expect(await transcript.readAsString(), contains('Claude answered'));
     expect(blocks.last['text'], 'second');
     second.close();
   });

@@ -23,7 +23,6 @@ import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
-import '../antigravity/agy_quota.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -188,11 +187,17 @@ class ClaudeCodeKernel
     }
     // A provider's model goes by what was picked for it, else its own
     // (#914): a session resumed on one, on the context it had; a new one
-    // not on the context another model was last on.
-    if ((_context.resume, _model, _window)
-        case (_?, final model?, final window?)
-        when _providers.resolve(model) != null) {
-      _pickedWindows[model] = window;
+    // not on the context another model was last on. Antigravity ACP manages
+    // its own context window and ignores picked values.
+    if ((_context.resume, _model, _window) case (
+      _?,
+      final model?,
+      final window?,
+    )) {
+      if (_providers.resolve(model) case (final provider, final info)
+          when provider.protocolOf(info) != ProviderProtocol.agy) {
+        _pickedWindows[model] = window;
+      }
     }
     Future<ClaudeHistoryPage> wholePage(
       SessionRecord session, {
@@ -505,6 +510,9 @@ class ClaudeCodeKernel
   int _contextWindow = 200000;
   bool _contextReported = false;
 
+  /// The window last emitted in [UsageReported]; null before any.
+  int? _reportedWindow;
+
   /// What filled the context as last counted (`get_context_usage`): the
   /// Claude plan's calls' makeup, which no proxy sees.
   ContextDetail? _contextDetail;
@@ -601,9 +609,10 @@ class ClaudeCodeKernel
   }
 
   /// What a process started now is on: the provider, the model as it is
-  /// asked for, and the effort. A model of a provider gone falls back to
-  /// the CLI's.
-  ({String provider, String? model, String? effort}) get _launchTarget {
+  /// asked for, the effort, and the context window. A model of a provider
+  /// gone falls back to the CLI's.
+  ({String provider, String? model, String? effort, int? window})
+  get _launchTarget {
     final custom = _custom;
     final effort = switch (custom) {
       (_, final info) => _effortFor(info),
@@ -622,6 +631,7 @@ class ClaudeCodeKernel
         null => _model,
       },
       effort: effort,
+      window: _autocompact,
     );
   }
 
@@ -636,7 +646,7 @@ class ClaudeCodeKernel
       // the model's window.
       final custom = _custom;
       final target = _launchTarget;
-      final (:model, :effort, provider: _) = target;
+      final (:model, :effort, provider: _, window: _) = target;
       // Through the proxy, the effort goes with the model's name; to
       // Anthropic's API, as Claude Code's own, if it is one of its.
       final direct = custom == null || !custom.$1.protocolOf(custom.$2).proxied;
@@ -804,6 +814,7 @@ class ClaudeCodeKernel
             .request('rename_session', {'title': title, 'source': 'host'})
             .catchError((_) => const <String, Object?>{});
       }
+      _syncContextWindow();
       unawaited(_refreshContext(completed: _onAgy));
     } on ClaudeUnavailable catch (error) {
       _fail(
@@ -955,22 +966,21 @@ class ClaudeCodeKernel
     _setHealth(KernelHealth.idle);
   }
 
-  /// Stops the process if another [_window] was picked since it started,
-  /// for the next message to start it again on the same session: the CLI
-  /// compacts where it was told at start, whatever it is told after. Done
-  /// only as a message is sent, so a pick leaves the conversation be.
+  /// Stops the process if another [_window], provider, or setup was picked
+  /// since it started, for the next message to start it again on the same
+  /// session: the CLI compacts where it was told at start, whatever it is
+  /// told after. Done only as a message is sent while idle, so a pick leaves
+  /// the conversation be.
   ///
-  /// So is another provider, or one whose setup changed: the session goes
-  /// on, resumed, on it. That even with tasks at work in the background
-  /// (a server it started), which end with the process, or the CLI still
-  /// saying it is at work past its turn: the user agreed to the restart,
-  /// and the message is not for the provider before. So too a model the
-  /// CLI refused ([_modelRefused]): the message is for the one picked.
+  /// That even with tasks at work in the background (a server it started),
+  /// which end with the process, or the CLI still saying it is at work past
+  /// its turn: the turn is done, and the message is for the provider and
+  /// window picked now. So too a model the CLI refused ([_modelRefused]):
+  /// the message is for the one picked.
   void _applyWindow() {
     if (!_running) return;
     final otherModel = _providerKey != _launchedProvider || _modelRefused;
     if (!otherModel && _autocompact == _launchedWindow) return;
-    if (!otherModel && _busy) return;
     _teardown();
     _translator.endTasks();
     _setHealth(KernelHealth.idle);
@@ -1226,8 +1236,6 @@ class ClaudeCodeKernel
       }
     }
     _permissions.clear();
-    // What the turn spent of Antigravity's limits.
-    if (_onAgy) unawaited(_agyQuota.refresh());
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped).
     if (worked != null) {
@@ -2633,8 +2641,7 @@ class ClaudeCodeKernel
   }
 
   @override
-  List<RateLimitWindow> get accountLimits =>
-      _onAgy ? AgyQuota.current.windows : _limits;
+  List<RateLimitWindow> get accountLimits => _onAgy ? const [] : _limits;
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -2662,8 +2669,11 @@ class ClaudeCodeKernel
 
   @override
   Future<void> refreshUsage() {
-    // Antigravity's account, on its model: its own limits.
-    if (_onAgy) return _agyQuota.refresh();
+    // Antigravity ACP has no official quota API.
+    if (_onAgy) {
+      _reportStats();
+      return Future.value();
+    }
     if (_usageFetchedAt case final at?
         when DateTime.now().difference(at) < _usageFresh) {
       return Future.value();
@@ -2769,16 +2779,13 @@ class ClaudeCodeKernel
     return true;
   }
 
-  /// Antigravity's limits, told to every session as they are read.
-  static final AgyQuota _agyQuota = AgyQuota.current..addListener(_reportAll);
-
   void _reportStats() => emit(
     StatsReported(
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? _agyQuota.windows : _limits,
-        limitsState: _onAgy ? _agyQuota.state : _limitsState,
+        limits: _onAgy ? const [] : _limits,
+        limitsState: _onAgy ? LimitsState.idle : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
@@ -2846,13 +2853,12 @@ class ClaudeCodeKernel
     _resultsReading++;
     final meta = message['compact_metadata'];
     if (meta is Map && meta['post_tokens'] is int) {
+      final window = contextWindow;
+      _reportedWindow = window;
       emit(
         UsageReported(
           nextSeq,
-          ContextUsage(
-            window: _contextWindow,
-            used: meta['post_tokens'] as int,
-          ),
+          ContextUsage(window: window, used: meta['post_tokens'] as int),
         ),
       );
     }
@@ -2868,7 +2874,8 @@ class ClaudeCodeKernel
       // the built-in tools, the messages by tool), counted where it runs.
       final usage = await control.request('get_context_usage', {
         'detail': 'full',
-      }, const Duration(seconds: 20));
+      }, const Duration(seconds: 60));
+      if (!identical(control, _control)) return;
       _applyContextUsage(
         usage,
         completed: completed,
@@ -2920,29 +2927,32 @@ class ClaudeCodeKernel
   void _reportContext() {
     final counted = _counted;
     if (counted == null) return;
+    final window = contextWindow;
+    _reportedWindow = window;
     final used = _toldContext ?? counted.total;
     final scale = counted.total > 0 ? used / counted.total : 1.0;
     final kept = counted.segments
         .where((s) => s.kind == ContextKind.buffer)
         .fold(0, (sum, s) => sum + s.tokens);
+    final windowChanged = window != _contextWindow;
     emit(
       UsageReported(
         nextSeq,
         ContextUsage(
-          window: _contextWindow,
+          window: window,
           used: used,
-          segments: scale == 1
+          segments: scale == 1 && !windowChanged
               ? counted.segments
               : [
                   for (final s in counted.segments)
                     switch (s.kind) {
-                      ContextKind.used => ContextSegment(
+                      ContextKind.used when scale != 1 => ContextSegment(
                         s.label,
                         (s.tokens * scale).round(),
                       ),
                       ContextKind.free => ContextSegment(
                         s.label,
-                        math.max(0, _contextWindow - used - kept),
+                        math.max(0, window - used - kept),
                         kind: ContextKind.free,
                       ),
                       _ => s,
@@ -2952,6 +2962,15 @@ class ClaudeCodeKernel
         ),
       ),
     );
+  }
+
+  /// Re-emits context usage when the picked window changed since the last
+  /// report, so switching models or context sizes updates the meter at once
+  /// rather than leaving the previous process's window on screen.
+  void _syncContextWindow() {
+    if (_reportedWindow != null && _reportedWindow != contextWindow) {
+      _reportContext();
+    }
   }
 
   /// Counts [_results] from the whole of [session], for a resumed one
@@ -3250,12 +3269,13 @@ class ClaudeCodeKernel
   List<KernelCommand>? _commandCache;
 
   /// What the CLI counted, once it runs with the window now picked; before
-  /// that, the window it is to start with (200K when none is picked), so
-  /// the context reads the same before the first message as after it.
+  /// that, the window it is to start with (200K when none is picked; 0 on
+  /// Antigravity ACP until agy reports the model's real window), so the
+  /// context reads the same before the first message as after it.
   @override
   int get contextWindow => _contextReported && _launchedWindow == _autocompact
       ? _contextWindow
-      : _autocompact ?? 200000;
+      : _autocompact ?? (_onAgy ? 0 : 200000);
 
   _ModelInfo? get _currentModel {
     final models = _catalog.models;
@@ -3436,6 +3456,7 @@ class ClaudeCodeKernel
   void _providersChanged() {
     if (_disposed) return;
     emitInfoChanged();
+    _syncContextWindow();
     // Failed for want of a model, it starts on the first one added.
     if (_health.noModel && _model != null) restart();
     // Started on a model removed since: let go (once idle), for the next
@@ -3485,7 +3506,11 @@ class ClaudeCodeKernel
     final target = _providers.resolve(id);
     final sameProvider = _providerKeyOf(id) == _onProvider;
     // Its own effort and context, if it had them: not the one before's.
-    if (_pickedWindows[id] case final window?) _window = window;
+    final targetIsAgy =
+        target != null && target.$1.protocolOf(target.$2) == ProviderProtocol.agy;
+    if (_pickedWindows[id] case final window? when !targetIsAgy) {
+      _window = window;
+    }
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;
     final variant = target != null
@@ -3511,6 +3536,7 @@ class ClaudeCodeKernel
             },
           ),
       ]);
+      _syncContextWindow();
       return;
     }
     if (sameProvider) {
@@ -3531,6 +3557,7 @@ class ClaudeCodeKernel
         ),
         if (!provider.protocolOf(info).proxied) ?_thinkingSettings(effort),
       ]);
+      _syncContextWindow();
       return;
     }
     _model = variant?.value ?? id;
@@ -3540,6 +3567,7 @@ class ClaudeCodeKernel
     }
     // Taken up with the next message (see _applyWindow).
     emitInfoChanged();
+    _syncContextWindow();
   }
 
   /// Notes the effort and context of the model in use, to go back to.
@@ -3595,9 +3623,13 @@ class ClaudeCodeKernel
     _ => info.initialContext,
   };
 
-  /// The context the session compacts at: a provider's model's, else as
-  /// picked (null for the CLI's own).
+  /// The context the session compacts at: a provider's model's (none for
+  /// Antigravity ACP, whose CLI manages its own context window and
+  /// compaction), else as picked (null for the CLI's own).
   int? get _autocompact => switch (_custom) {
+    (final provider, final info)
+        when provider.protocolOf(info) == ProviderProtocol.agy =>
+      null,
     (_, final info) => _windowFor(info),
     null => _window,
   };
@@ -3705,7 +3737,10 @@ class ClaudeCodeKernel
   late final ModelSetting contextSize = _ModelSetting(
     optionsFor: (model) {
       // A provider's model: what it offers, by the number of tokens.
-      if (_providers.resolve(model) case (_, final info)) {
+      // Antigravity ACP manages its own context window and compaction, so it
+      // offers no context size choice.
+      if (_providers.resolve(model) case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return const [];
         return [
           for (final tokens in info.contextOptions)
             KernelOption(
@@ -3725,7 +3760,10 @@ class ClaudeCodeKernel
       ];
     },
     selected: () {
-      if (_custom case (_, final info)) return '${_windowFor(info)}';
+      if (_custom case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
+        return '${_windowFor(info)}';
+      }
       // Shown as picked until the process restarts with it, as the next
       // message is sent.
       final window = _window != _launchedWindow
@@ -3740,7 +3778,8 @@ class ClaudeCodeKernel
     },
     selectedFor: (model) {
       if (model == this.model.selected) return contextSize.selected;
-      if (_providers.resolve(model) case (_, final info)) {
+      if (_providers.resolve(model) case (final provider, final info)) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy) return null;
         final picked = _pickedWindows[model];
         return '${info.contextOptions.contains(picked) ? picked : info.initialContext}';
       }
@@ -3751,6 +3790,10 @@ class ClaudeCodeKernel
           ?.key;
     },
     select: (model, id) {
+      if (_providers.resolve(model) case (final provider, final info)
+          when provider.protocolOf(info) == ProviderProtocol.agy) {
+        return;
+      }
       final switching = model != this.model.selected;
       if (switching) _keepModelSettings();
       if (_providers.resolve(model) != null) {
@@ -3762,6 +3805,7 @@ class ClaudeCodeKernel
           _selectModel(model, keep: false);
         } else {
           emitInfoChanged();
+          _syncContextWindow();
         }
         return;
       }
@@ -3782,6 +3826,7 @@ class ClaudeCodeKernel
       // Taken up with the next message (see _applyWindow); the model,
       // now.
       _change([?_modelChange(variant?.value)]);
+      _syncContextWindow();
     },
   );
 
@@ -3868,7 +3913,7 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' && !_onAgy ? 'plan' : _cliApproval;
+  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
@@ -3924,8 +3969,12 @@ class ClaudeCodeKernel
       _work = 'plan';
     } else {
       if (_work == 'plan') _work = 'agent';
-      _approval = mode;
-      _applyPlanReview();
+      final keepApproval =
+          mode == _cliApproval || (_onAgy && mode == 'default');
+      if (!keepApproval) {
+        _approval = mode;
+        _applyPlanReview();
+      }
     }
     emitInfoChanged();
   }
@@ -3946,11 +3995,7 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    // No Plan on Antigravity's models yet.
-    options: () => [
-      for (final option in _works)
-        if (option.id != 'plan' || !_onAgy) option,
-    ],
+    options: () => _works,
     selected: () => _work,
     select: (id) {
       _work = id;
