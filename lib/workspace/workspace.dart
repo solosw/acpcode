@@ -205,6 +205,23 @@ class AgentThread {
   bool pinned;
   bool archived;
 
+  /// When the latest non-interrupted turn finished in this run; null until
+  /// a turn ends here.
+  DateTime? get lastCompletedAt => _lastCompletedAt;
+  DateTime? _lastCompletedAt;
+  int _completedSeq = 0;
+
+  /// Since when it has been waiting on the user ([ThreadStatus.needsInput]).
+  DateTime? get needsInputSince => _needsInputSince;
+  DateTime? _needsInputSince;
+
+  /// The pending approval or question, without opening a closed session.
+  InteractionRequest? get pendingInteraction => _session?.pendingInteraction;
+
+  /// Whether a written plan awaits the user's go-ahead, without opening a
+  /// closed session.
+  bool get canStartPlan => _session?.canStartPlan ?? false;
+
   /// The last turn end the user has seen (see [ChatSession.lastTurnEndSeq]).
   int _seenSeq;
 
@@ -258,6 +275,7 @@ class AgentThread {
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
+    lastCompletedSeq: _completedSeq,
     title: title,
     diff: diff,
     kernel: kernel.id,
@@ -273,6 +291,7 @@ class AgentThread {
 typedef _Snapshot = ({
   ThreadStatus status,
   bool background,
+  int lastCompletedSeq,
   String title,
   ({int added, int removed})? diff,
   String kernel,
@@ -3544,6 +3563,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     // What ends in view is seen, while the window is in front.
     if (_windowActive && isShown(thread)) thread._markSeen();
+    if (session.lastTurnEndSeq > thread._completedSeq) {
+      thread._completedSeq = session.lastTurnEndSeq;
+      if (!session.lastTurnInterrupted) {
+        thread._lastCompletedAt = DateTime.now();
+      }
+    }
+    if (thread.status == ThreadStatus.needsInput) {
+      thread._needsInputSince ??= DateTime.now();
+    } else {
+      thread._needsInputSince = null;
+    }
     // Pinned or archived before its first message gave it an id.
     if (thread.pinned || thread.archived) _keepMarks(thread);
     final before = _snapshots[thread];
@@ -3649,6 +3679,24 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
                 null => false,
               },
             });
+
+  /// Marks every unread agent listed in the sidebar as seen without
+  /// touching those waiting on the user ([ThreadStatus.needsInput]).
+  void markAllUnreadSeen() {
+    var changed = false;
+    for (final thread in _threads) {
+      if (thread.archived ||
+          isHidden(thread.project) ||
+          !listsInSidebar(thread) ||
+          thread.shownStatus != ThreadStatus.unread) {
+        continue;
+      }
+      thread._markSeen();
+      _snapshots[thread] = thread._snapshot;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
 
   /// Marks what shows as seen, while the window is in front; whether any
   /// was unread.
