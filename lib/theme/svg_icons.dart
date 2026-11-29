@@ -10,7 +10,19 @@ abstract final class SvgIcons {
   /// Usage: a conversation's, and Settings → Usage (Lucide's chart-pie).
   static const usage = IconData(0xe000, fontFamily: fontFamily);
 
-  static const _assets = {0xe000: 'assets/icons/lucide-chart-pie.svg'};
+  /// Sidebar attention popover button (Lucide's bell).
+  static const bell = IconData(0xe004, fontFamily: fontFamily);
+
+  /// Sidebar collapse / expand all projects (Lucide's copy-minus / copy-plus).
+  static const collapseAll = IconData(0xe005, fontFamily: fontFamily);
+  static const expandAll = IconData(0xe006, fontFamily: fontFamily);
+
+  static const _assets = {
+    0xe000: 'assets/icons/lucide-chart-pie.svg',
+    0xe004: 'assets/icons/lucide-bell.svg',
+    0xe005: 'assets/icons/lucide-copy-minus.svg',
+    0xe006: 'assets/icons/lucide-copy-plus.svg',
+  };
 
   /// [icon]'s SVG, where it is one of these.
   static String? assetOf(IconData icon) =>

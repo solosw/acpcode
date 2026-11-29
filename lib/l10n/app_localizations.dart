@@ -4406,6 +4406,60 @@ abstract class AppLocalizations {
   /// **'Expand All'**
   String get sidebarExpandAll;
 
+  /// Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent attention'**
+  String get sidebarAttentionTitle;
+
+  /// No description provided for @sidebarAttentionNeedsYou.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs attention'**
+  String get sidebarAttentionNeedsYou;
+
+  /// No description provided for @sidebarAttentionRecentCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently completed'**
+  String get sidebarAttentionRecentCompleted;
+
+  /// No description provided for @sidebarAttentionMarkAllRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark all read'**
+  String get sidebarAttentionMarkAllRead;
+
+  /// No description provided for @sidebarAttentionEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations need attention'**
+  String get sidebarAttentionEmpty;
+
+  /// No description provided for @sidebarAttentionApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs approval'**
+  String get sidebarAttentionApproval;
+
+  /// No description provided for @sidebarAttentionQuestion.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs answer'**
+  String get sidebarAttentionQuestion;
+
+  /// No description provided for @sidebarAttentionPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan ready'**
+  String get sidebarAttentionPlan;
+
+  /// No description provided for @sidebarAttentionNewReply.
+  ///
+  /// In en, this message translates to:
+  /// **'New reply'**
+  String get sidebarAttentionNewReply;
+
   /// No description provided for @sidebarNoMatchingAgents.
   ///
   /// In en, this message translates to:
@@ -4640,16 +4694,16 @@ abstract class AppLocalizations {
   /// **'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.'**
   String get forkUnavailable;
 
-  /// The arrow on a sidebar row with conversations asked beside it (/btw) listed under it: no longer lists them.
+  /// The arrow on a sidebar row with sub-conversations listed under it: no longer lists them.
   ///
   /// In en, this message translates to:
-  /// **'Hide /btw Conversations'**
+  /// **'Hide Sub-conversations'**
   String get sidebarFoldAsides;
 
-  /// The arrow, or the tag, on a sidebar row whose conversations asked beside it (/btw) are hidden: lists them under it again.
+  /// The arrow, or the tag, on a sidebar row whose sub-conversations are hidden: lists them under it again.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{Show its /btw conversation} other{Show its {count} /btw conversations}}'**
+  /// **'{count, plural, =1{Show its sub-conversation} other{Show its {count} sub-conversations}}'**
   String sidebarUnfoldAsides(int count);
 
   /// No description provided for @sidebarShowMore.
