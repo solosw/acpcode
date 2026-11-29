@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:bao_remote/claude.dart' show ClaudeHistoryPage;
+import 'package:bao_remote/claude.dart' show ClaudeHistoryPage, IndexedTurnHit;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
@@ -55,6 +55,22 @@ typedef ClaudeHistoryReader = Future<List<Map<String, Object?>>> Function(
 typedef ClaudeHistoryPager = Future<ClaudeHistoryPage> Function(
   SessionRecord session, {
   required int turns,
+  String? before,
+});
+
+/// Reads earlier turns of a kept session back at least through [until].
+typedef ClaudeHistoryUntilPager = Future<ClaudeHistoryPage> Function(
+  SessionRecord session, {
+  required int turns,
+  String? before,
+  required String until,
+});
+
+/// Searches unloaded earlier turns before [before] via the session index.
+typedef ClaudeEarlierSearcher = Future<List<IndexedTurnHit>> Function(
+  SessionRecord session,
+  String patternSource, {
+  required bool caseSensitive,
   String? before,
 });
 
@@ -129,6 +145,8 @@ class ClaudeCodeKernel
     required this._start,
     ClaudeHistoryReader? readHistory,
     ClaudeHistoryPager? readHistoryPage,
+    ClaudeHistoryUntilPager? readHistoryUntil,
+    ClaudeEarlierSearcher? searchEarlierHistory,
     this._readGoal,
     this._forkSession,
     ClaudeUsageSwitch? usageOffBy,
@@ -140,7 +158,9 @@ class ClaudeCodeKernel
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
-       _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment {
+       _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment,
+       _untilPager = readHistoryUntil,
+       _searchEarlier = searchEarlierHistory {
     _translator =
         ClaudeTranslator(
             emit: emit,
@@ -264,6 +284,9 @@ class ClaudeCodeKernel
   @override
   bool get loadingEarlier => _earlierLoad != null;
   ClaudeHistoryPager? _pager;
+  final ClaudeHistoryUntilPager? _untilPager;
+  final ClaudeEarlierSearcher? _searchEarlier;
+  final Set<String> _loadedEarlierIds = {};
 
   /// What to read the turns before those read by, if there are some.
   String? _earlier;
@@ -3126,23 +3149,71 @@ class ClaudeCodeKernel
   }
 
   @override
-  Future<void> loadEarlier() {
+  Future<void> loadEarlier() => _loadEarlier();
+
+  Future<void> _loadEarlier({String? until}) {
     if (_earlier == null || _disposed) return Future.value();
-    return _earlierLoad ??= _readEarlier().whenComplete(() {
+    return _earlierLoad ??= _readEarlier(until: until).whenComplete(() {
       _earlierLoad = null;
       if (!_disposed) emitInfoChanged();
     });
   }
 
-  Future<void> _readEarlier() async {
+  @override
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) async {
+    final session = _context.resume;
+    final before = _earlier;
+    final search = _searchEarlier;
+    if (session == null || before == null || search == null || _disposed) {
+      return const [];
+    }
+    try {
+      final hits = await search(
+        session,
+        pattern.pattern,
+        caseSensitive: pattern.isCaseSensitive,
+        before: before,
+      );
+      if (_disposed || _earlier != before) return const [];
+      return [
+        for (final hit in hits)
+          (promptUuid: hit.promptUuid, occurrences: hit.occurrences),
+      ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  @override
+  Future<void> loadUntil(String promptUuid) async {
+    while (_earlier != null &&
+        !_disposed &&
+        !_loadedEarlierIds.contains(promptUuid)) {
+      if (_earlierLoad case final loading?) {
+        await loading;
+        continue;
+      }
+      final before = _earlier;
+      await _loadEarlier(until: promptUuid);
+      if (_earlier == before) break;
+    }
+  }
+
+  Future<void> _readEarlier({String? until}) async {
     emitInfoChanged();
     try {
-      final keptTurns = _keptTurns(_context.resume!);
-      final page = await _pager!(
-        _context.resume!,
-        turns: _earlierTurns,
-        before: _earlier,
-      );
+      final session = _context.resume!;
+      final keptTurns = _keptTurns(session);
+      final page = until != null && _untilPager != null
+          ? await _untilPager(
+              session,
+              turns: _earlierTurns,
+              before: _earlier,
+              until: until,
+            )
+          : await _pager!(session, turns: _earlierTurns, before: _earlier);
       final kept = await keptTurns;
       if (_disposed) return;
       // Told apart from the live one: it only gathers the items, and its
@@ -3165,6 +3236,10 @@ class ClaudeCodeKernel
         translator.translate(line);
       }
       translator.endPage(after: _readHead);
+      _loadedEarlierIds.addAll([
+        for (final line in page.entries)
+          if (line['uuid'] case final String id) id,
+      ]);
       if (counted) _reportStats();
       _earlier = page.earlier;
       _readHead = translator.head;
