@@ -1311,10 +1311,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`).
+  /// shown (each a `<system-reminder>`). [fromDraft] restores the composer
+  /// draft’s queue position when it was opened with [editQueued].
   String? send(
     ComposerMessage message, {
     bool now = false,
+    bool fromDraft = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
@@ -1330,8 +1332,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       return null;
     }
     int? targetIndex;
-    final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
-    if (!isAgentMessage && _editBeforeIds != null) {
+    if (fromDraft && _editBeforeIds != null) {
       final before = _editBeforeIds!;
       _editBeforeIds = null;
       if (!now) {

@@ -309,14 +309,27 @@ void main() {
       ['and lint', 'and docs'],
     );
 
-    // Resending puts the edited message back in its original slot (before
-    // "and lint"), not appended to the end (#1172).
-    session.send(const ComposerMessage(text: 'then the unit tests'));
+    session.send(const ComposerMessage(text: 'from mobile'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(
       [for (final (_, item) in session.queued) item.text],
-      ['then the unit tests', 'and lint', 'and docs'],
+      ['and lint', 'and docs', 'from mobile'],
     );
+
+    // The desktop composer still resends into the original slot.
+    composer.controller.replace(
+      0,
+      composer.controller.length,
+      'then the unit tests',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['then the unit tests', 'and lint', 'and docs', 'from mobile'],
+    );
+    expect(await session.cancelQueued(session.queued.last.$1), isTrue);
+    await tester.pump(const Duration(milliseconds: 100));
 
     await tester.tap(
       find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).first,

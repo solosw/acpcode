@@ -1500,6 +1500,7 @@ class ChatComposerState extends State<ChatComposer>
     }
     widget.session.send(
       message,
+      fromDraft: true,
       editor: widget.openEditor,
       from: UserPlace.computer,
     );
