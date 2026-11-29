@@ -10983,6 +10983,66 @@ abstract class AppLocalizations {
   /// **'e.g. .git, node_modules, *.log'**
   String get explorerExcludeSettingPlaceholder;
 
+  /// No description provided for @gitAutoFetchSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Git auto-fetch'**
+  String get gitAutoFetchSetting;
+
+  /// No description provided for @gitAutoFetchSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Periodically fetch the current branch\'s remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)'**
+  String get gitAutoFetchSettingDescription;
+
+  /// No description provided for @gitAutoFetchOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get gitAutoFetchOff;
+
+  /// No description provided for @gitAutoFetchMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes, plural, =1{Every 1 minute} other{Every {minutes} minutes}}'**
+  String gitAutoFetchMinutes(int minutes);
+
+  /// No description provided for @gitAutoFetchSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {seconds} seconds'**
+  String gitAutoFetchSeconds(int seconds);
+
+  /// No description provided for @gitCommitMessagePromptSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Git commit message rules'**
+  String get gitCommitMessagePromptSetting;
+
+  /// No description provided for @gitCommitMessagePromptSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)'**
+  String get gitCommitMessagePromptSettingDescription;
+
+  /// No description provided for @gitCommitMessagePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.'**
+  String get gitCommitMessagePromptPlaceholder;
+
+  /// No description provided for @gitCommitMessagePromptReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get gitCommitMessagePromptReset;
+
+  /// No description provided for @settingsGeneralKeywords.
+  ///
+  /// In en, this message translates to:
+  /// **'git commit message prompt rules attribution window ide claude'**
+  String get settingsGeneralKeywords;
+
   /// No description provided for @claudePathSetting.
   ///
   /// In en, this message translates to:
@@ -12429,6 +12489,12 @@ abstract class AppLocalizations {
   /// **'Anthropic-compatible'**
   String get modelsProtocolAnthropic;
 
+  /// No description provided for @modelsProtocolGemini.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini-compatible'**
+  String get modelsProtocolGemini;
+
   /// No description provided for @modelsConnection.
   ///
   /// In en, this message translates to:
@@ -12468,7 +12534,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsProtocolDescription.
   ///
   /// In en, this message translates to:
-  /// **'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
+  /// **'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
   String get modelsProtocolDescription;
 
   /// No description provided for @modelsBaseUrl.
@@ -12488,6 +12554,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'As the upstream documents it; without a version in its path (…/v1), /v1 is added.'**
   String get modelsBaseUrlOpenAIHint;
+
+  /// No description provided for @modelsBaseUrlGeminiHint.
+  ///
+  /// In en, this message translates to:
+  /// **'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.'**
+  String get modelsBaseUrlGeminiHint;
 
   /// No description provided for @modelsCustomUrls.
   ///
@@ -13290,7 +13362,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsEndpointDescription.
   ///
   /// In en, this message translates to:
-  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.'**
+  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.'**
   String get modelsEndpointDescription;
 
   /// No description provided for @modelsModelEndpointUrlDescription.
