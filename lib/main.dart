@@ -746,6 +746,9 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // settings.json's git.autofetchInterval: seconds between background
+  // fetches of the current branch's remote (180 s by default, 0 for off).
+  GitAutoFetchSetting.follow(files.settings);
 }
 
 /// The app's updates (lib/update/): looked for as settings.json's
