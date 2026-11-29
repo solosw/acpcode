@@ -125,7 +125,7 @@ class FakeRuntime implements AgyRuntime {
 /// The kernel's side: what the transport printed, and answers to what it
 /// asks (approvals, hooks).
 class Kernel {
-  Kernel(this.transport, {this.allow = true}) {
+  Kernel(this.transport, {this.allow = true, this.answers = const {}}) {
     transport.messages.listen((message) {
       seen.add(message);
       if (message['type'] == 'control_request') {
@@ -136,9 +136,35 @@ class Kernel {
           'response': {
             'subtype': 'success',
             'request_id': message['request_id'],
-            'response': request['subtype'] == 'can_use_tool'
-                ? {'behavior': allow ? 'allow' : 'deny', 'message': 'no'}
-                : const <String, Object?>{},
+            'response': switch (request) {
+              {'subtype': 'can_use_tool', 'tool_name': 'AskUserQuestion'} => {
+                'behavior': 'allow',
+                'updatedInput': {
+                  ...request['input'] as Map,
+                  'answers': answers,
+                },
+              },
+              {'subtype': 'can_use_tool'} => {
+                'behavior': allow ? 'allow' : 'deny',
+                'message': 'no',
+              },
+              {
+                'subtype': 'mcp_message',
+                'message': {'method': 'tools/call', 'id': final Object id},
+              } =>
+                {
+                  'mcp_response': {
+                    'jsonrpc': '2.0',
+                    'id': id,
+                    'result': {
+                      'content': [
+                        {'type': 'text', 'text': 'page opened'},
+                      ],
+                    },
+                  },
+                },
+              _ => const <String, Object?>{},
+            },
           },
         });
       }
@@ -148,6 +174,9 @@ class Kernel {
 
   final ClaudeCodeTransport transport;
   final bool allow;
+
+  /// What the user answers to questions, by the question.
+  final Map<String, String> answers;
   final List<Map<String, Object?>> seen = [];
   final List<Map> asked = [];
   final List<Map<String, Object?>> results = [];
@@ -262,6 +291,366 @@ void main() {
     }
     return {};
   };
+
+  test('slash catalog is available before startup and retains early updates', () async {
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method == 'session/new') {
+          agent.say('agy-1', {
+            'sessionUpdate': 'available_commands_update',
+            'availableCommands': [
+              {'name': '/compact', 'description': 'Native compact'},
+              {'name': 'custom-command', 'input': {'hint': 'topic'}},
+              {'name': 'swarm'},
+            ],
+          });
+          return {'sessionId': 'agy-1'};
+        }
+        return agentSaying('Ready.')(agent, method, params);
+      }),
+    );
+    final transport = await AgyTransport.start(ClaudeLaunch(cwd: cwd), runtime: runtime);
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    transport.write({
+      'type': 'control_request',
+      'request_id': 'commands',
+      'request': {'subtype': 'initialize'},
+    });
+    await pumpEventQueue();
+    expect(runtime.started, isEmpty);
+    final initialized = (kernel.seen.single['response'] as Map)['response'] as Map;
+    final fallback = (initialized['commands'] as List).cast<Map>();
+    expect(fallback.map((item) => item['name']), containsAll(['plan', 'compact']));
+    expect(fallback.map((item) => item['name']), isNot(contains('swarm')));
+
+    await kernel.send('work');
+    final commands = (kernel.seen.singleWhere(
+      (message) => message['subtype'] == 'commands_changed',
+    )['commands'] as List).cast<Map>();
+    expect(commands.map((item) => item['name']), containsAll(['plan', 'compact', 'custom-command']));
+    expect(commands.map((item) => item['name']), isNot(contains('swarm')));
+    expect(commands.singleWhere((item) => item['name'] == 'custom-command')['argumentHint'], 'topic');
+  });
+
+  test(
+    'native Plan mode presents its artifact and blocks workspace edits',
+    () async {
+      final brain = '${home.path}/brain';
+      final plan = '$brain/agy-1/design.md';
+      final permissions = <Object?>[];
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          switch (method) {
+            case 'session/new':
+              agent.say('agy-1', {
+                'sessionUpdate': 'current_mode_update',
+                'currentModeId': 'default',
+              });
+              return {'sessionId': 'agy-1'};
+            case 'session/set_mode':
+              agent.say('agy-1', {
+                'sessionUpdate': 'current_mode_update',
+                'currentModeId': params['modeId'],
+              });
+              return {};
+            case 'session/prompt':
+              for (final (id, path) in [
+                ('plan-file', plan),
+                ('workspace-edit', '$cwd/main.dart'),
+              ]) {
+                final tool = {
+                  'toolCallId': id,
+                  'name': 'write_to_file',
+                  'kind': 'edit',
+                  'rawInput': {
+                    'AbsolutePath': path,
+                    'CodeContent': '# Review this plan',
+                  },
+                };
+                permissions.add(
+                  await agent.ask('session/request_permission', {
+                    'sessionId': 'agy-1',
+                    'toolCall': tool,
+                    'options': [
+                      {'kind': 'allow_once', 'optionId': 'yes'},
+                      {'kind': 'reject_once', 'optionId': 'no'},
+                    ],
+                  }),
+                );
+                agent.say('agy-1', {
+                  ...tool,
+                  'sessionUpdate': 'tool_call_update',
+                  'status': id == 'plan-file' ? 'completed' : 'failed',
+                });
+              }
+              return {'stopReason': 'end_turn'};
+            default:
+              return agentSaying('')(agent, method, params);
+          }
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, persist: true),
+        runtime: runtime,
+        brainDir: brain,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.send('/plan');
+      expect(runtime.started, isEmpty);
+      await kernel.send('/plan design the feature');
+      final requests = runtime.started.single.requests;
+      expect(
+        requests.map((r) => r.$1),
+        containsAllInOrder(['session/set_mode', 'session/prompt']),
+      );
+      expect(
+        requests.firstWhere((r) => r.$1 == 'session/set_mode').$2['modeId'],
+        'plan',
+      );
+      expect(
+        (requests.firstWhere((r) => r.$1 == 'session/prompt').$2['prompt']
+                as List)
+            .first,
+        {'type': 'text', 'text': '/plan design the feature'},
+      );
+      expect(permissions, [
+        {
+          'outcome': {'outcome': 'selected', 'optionId': 'yes'},
+        },
+        {
+          'outcome': {'outcome': 'selected', 'optionId': 'no'},
+        },
+      ]);
+      expect(
+        kernel.asked.singleWhere(
+          (r) => r['tool_name'] == 'ExitPlanMode',
+        )['input'],
+        {
+          'planFilePath':
+              '${home.resolveSymbolicLinksSync()}/brain/agy-1/design.md',
+          'plan': '# Review this plan',
+        },
+      );
+      expect(kernel.asked.where((r) => r['tool_name'] == 'Write'), isEmpty);
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'leave',
+        'request': {'subtype': 'set_permission_mode', 'mode': 'acceptEdits'},
+      });
+      await pumpEventQueue();
+      expect(
+        requests
+            .where((r) => r.$1 == 'session/set_mode')
+            .map((r) => r.$2['modeId']),
+        ['plan', 'default'],
+      );
+    },
+  );
+
+  test(
+    'recovers delayed and truncated search output before later text',
+    () async {
+      final brain = '${home.path}/brain';
+      final generated = '$brain/agy-1/.system_generated';
+      final log = File('$generated/logs/transcript.jsonl');
+      final step = File('$generated/steps/9/output.txt');
+      await log.parent.create(recursive: true);
+      await step.parent.create(recursive: true);
+      await step.writeAsString(
+        'Results from the disk.\n\nSources:\n[1] [example.org](https://example.org/page)',
+      );
+      final runtime = FakeRuntime(
+        () => FakeAgent((agent, method, params) async {
+          if (method != 'session/prompt') {
+            return agentSaying('')(agent, method, params);
+          }
+          agent.say('agy-1', {
+            'sessionUpdate': 'tool_call',
+            'toolCallId': 'web',
+            'name': 'search_web',
+            'kind': 'search',
+            'status': 'in_progress',
+            'rawInput': {'Query': 'the question'},
+          });
+          agent.say('agy-1', {
+            'sessionUpdate': 'tool_call_update',
+            'toolCallId': 'web',
+            'status': 'completed',
+          });
+          agent.say('agy-1', {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Next text.'},
+          });
+          unawaited(
+            Future<void>.delayed(const Duration(milliseconds: 25), () async {
+              await log.writeAsString(
+                [
+                  {
+                    'type': 'PLANNER_RESPONSE',
+                    'tool_calls': [
+                      {
+                        'name': 'search_web',
+                        'args': {'Query': 'different query'},
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'GENERIC',
+                    'step_index': 8,
+                    'content': 'The wrong search result.',
+                  },
+                  {
+                    'type': 'PLANNER_RESPONSE',
+                    'tool_calls': [
+                      {
+                        'name': 'search_web',
+                        'args': {'Query': 'the question'},
+                      },
+                    ],
+                  },
+                  {
+                    'type': 'GENERIC',
+                    'step_index': 9,
+                    'truncated_fields': ['content'],
+                    'content': 'Short excerpt.',
+                  },
+                ].map(jsonEncode).join('\n'),
+              );
+            }),
+          );
+          return {'stopReason': 'end_turn'};
+        }),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, persist: true),
+        runtime: runtime,
+        brainDir: brain,
+      );
+      addTearDown(transport.close);
+      final kernel = Kernel(transport);
+      await kernel.send('search the web');
+      final id = kernel.seen.first['session_id'] as String;
+      final kept = lines(id).map(jsonEncode).toList();
+      final found = kept.indexWhere(
+        (line) => line.contains('https://example.org/page'),
+      );
+      expect(found, greaterThanOrEqualTo(0));
+      expect(kept[found], contains('Links:'));
+      expect(kept[found], contains('Results from the disk.'));
+      expect(kept[found], isNot(contains('wrong search')));
+      expect(
+        kept.indexWhere((line) => line.contains('Next text.')),
+        greaterThan(found),
+      );
+    },
+  );
+
+  test('child calls leave main text and persisted history intact', () async {
+    const child = 'd31de000-c2a5-4132-b9f4-1a450a7d6f0b';
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method != 'session/prompt') {
+          return agentSaying('')(agent, method, params);
+        }
+        agent.say('agy-1', {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'Main '},
+        });
+        agent.say('agy-1', {
+          'sessionUpdate': 'tool_call',
+          'toolCallId': '$child:command',
+          'name': 'run_command',
+          'kind': 'execute',
+          'status': 'completed',
+          'rawInput': {'CommandLine': 'child command'},
+          'rawOutput': 'child output',
+        });
+        agent.say('agy-1', {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'answer.'},
+        });
+        return {'stopReason': 'end_turn'};
+      }),
+    );
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, persist: true),
+      runtime: runtime,
+    );
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    await kernel.send('work');
+    final id = kernel.seen.first['session_id'] as String;
+    final kept = lines(id).map(jsonEncode).join('\n');
+    expect(kept, contains('Main answer.'));
+    expect(kept, isNot(contains('child command')));
+    expect(
+      kernel.seen.where((m) => m['parent_tool_use_id'] == 'subagent:$child'),
+      hasLength(2),
+    );
+  });
+
+  test('compact starts its ACP prompt and preserves the checkpoint', () async {
+    final brain = '${home.path}/brain';
+    final transcript = File(
+      '$brain/agy-1/.system_generated/logs/transcript.jsonl',
+    );
+    final runtime = FakeRuntime(
+      () => FakeAgent((agent, method, params) async {
+        if (method != 'session/prompt') {
+          return agentSaying('')(agent, method, params);
+        }
+        expect(params['prompt'], [
+          {'type': 'text', 'text': '/compact'},
+        ]);
+        await transcript.parent.create(recursive: true);
+        await transcript.writeAsString(
+          jsonEncode({
+            'type': 'CHECKPOINT',
+            'content': 'Earlier conversation summary.',
+          }),
+        );
+        return {
+          'stopReason': 'end_turn',
+          'usage': {'inputTokens': 100},
+        };
+      }),
+    );
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, persist: true),
+      runtime: runtime,
+      brainDir: brain,
+    );
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    transport.write({
+      'type': 'user',
+      'message': {
+        'content': [
+          {
+            'type': 'text',
+            'text': '<system-reminder>Ignore this note.</system-reminder>',
+          },
+          {'type': 'text', 'text': '/compact'},
+        ],
+      },
+    });
+    while (kernel.results.isEmpty) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(
+      kernel.seen.where((m) => m['subtype'] == 'compact_boundary'),
+      hasLength(1),
+    );
+    expect(kernel.results.single['usage'], containsPair('input_tokens', 0));
+    final id = kernel.seen.first['session_id'] as String;
+    expect(
+      lines(id)
+          .singleWhere((line) => line['isCompactSummary'] == true)['message'],
+      {'role': 'user', 'content': 'Earlier conversation summary.'},
+    );
+  });
 
   test(
     'a turn: asked for its command, kept as Claude Code keeps one',
@@ -396,6 +785,7 @@ void main() {
     final second = await AgyTransport.start(
       ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash', resume: id),
       runtime: runtime,
+      brainDir: '${home.path}/brain',
     );
     final again = Kernel(second);
     await again.send('second');
@@ -410,6 +800,12 @@ void main() {
     expect(blocks.first['text'], contains('<system-reminder>'));
     expect(blocks.first['text'], contains('Claude answered'));
     expect(blocks.first['text'], isNot(contains('"first"')));
+    final transcript = Directory('${home.path}/brain/agy-1/scratch')
+        .listSync()
+        .whereType<File>()
+        .single;
+    expect(blocks.first['text'], contains(transcript.resolveSymbolicLinksSync()));
+    expect(await transcript.readAsString(), contains('Claude answered'));
     expect(blocks.last['text'], 'second');
     second.close();
   });
@@ -458,4 +854,775 @@ void main() {
     expect(runtime.deleted, ['agy-1']);
     expect(runtime.started.single.exited, completes);
   });
+
+  test('a question asked: put to the user, the answer given back', () async {
+    Object? filled;
+    Future<Object?> agentAsking(
+      FakeAgent agent,
+      String method,
+      Map params,
+    ) async {
+      if (method != 'session/prompt') {
+        return agentSaying('')(agent, method, params);
+      }
+      final session = params['sessionId'] as String;
+      agent.say(session, {
+        'sessionUpdate': 'tool_call',
+        'toolCallId': 'call_9',
+        'name': 'ask_question',
+        'kind': 'other',
+        'status': 'in_progress',
+        'rawInput': {
+          'questions': [
+            {
+              'question': 'Which color?',
+              'options': ['Red', 'Blue'],
+              'is_multi_select': false,
+            },
+          ],
+        },
+      });
+      filled = await agent.ask('elicitation/create', {
+        'sessionId': session,
+        'toolCallId': 'call_9',
+        'mode': 'form',
+        'message': 'The agent has a question.',
+        'requestedSchema': {
+          'type': 'object',
+          'properties': {
+            'q1': {
+              'type': 'string',
+              'title': 'Which color?',
+              'oneOf': [
+                {'const': '1', 'title': 'Red'},
+                {'const': '2', 'title': 'Blue'},
+              ],
+            },
+            'q1_other': {'type': 'string', 'title': 'Other'},
+          },
+        },
+      });
+      agent.say(session, {
+        'sessionUpdate': 'tool_call_update',
+        'toolCallId': 'call_9',
+        'status': 'completed',
+      });
+      return {'stopReason': 'end_turn'};
+    }
+
+    final runtime = FakeRuntime(() => FakeAgent(agentAsking));
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+      runtime: runtime,
+    );
+    final kernel = Kernel(transport, answers: {'Which color?': 'Blue'});
+    await kernel.send('ask me');
+
+    final hello = runtime.started.single.requests.first.$2;
+    expect((hello['clientCapabilities'] as Map)['elicitation'], isNotNull);
+    final asked = kernel.asked.singleWhere(
+      (r) => r['subtype'] == 'can_use_tool',
+    );
+    expect(asked['tool_name'], 'AskUserQuestion');
+    expect(asked['tool_use_id'], 'toolu_agy_call_9');
+    expect(filled, {
+      'action': 'accept',
+      'content': {'q1': '2'},
+    });
+    final result = kernel.seen.lastWhere(
+      (m) => m['type'] == 'user' && m['tool_use_result'] != null,
+    );
+    expect(result['tool_use_result'], {
+      'answers': {'Which color?': 'Blue'},
+    });
+    expect(kernel.results.single['subtype'], 'success');
+    transport.close();
+  });
+
+  test('a message folded into the turn running, as the user has it', () async {
+    final first = Completer<Object?>();
+    Future<Object?> agent(FakeAgent agent, String method, Map params) async {
+      if (method != 'session/prompt') {
+        return agentSaying('')(agent, method, params);
+      }
+      final session = params['sessionId'] as String;
+      final text = ((params['prompt'] as List).last as Map)['text'];
+      if (text == 'build it') {
+        agent.say(session, {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'Building.'},
+        });
+        return first.future;
+      }
+      // As agy does: the prompt before ends at once, this one goes on.
+      first.complete({
+        'stopReason': 'end_turn',
+        'usage': {'inputTokens': 10, 'outputTokens': 1},
+      });
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      agent.say(session, {
+        'sessionUpdate': 'agent_message_chunk',
+        'content': {'type': 'text', 'text': 'Built, and tested.'},
+      });
+      return {
+        'stopReason': 'end_turn',
+        'usage': {'inputTokens': 5, 'outputTokens': 2},
+      };
+    }
+
+    final runtime = FakeRuntime(() => FakeAgent(agent));
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+      runtime: runtime,
+    );
+    final kernel = Kernel(transport);
+    final sent = kernel.send('build it', uuid: 'u1');
+    while (!kernel.seen.any((m) => m['type'] == 'stream_event')) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    transport.write({
+      'type': 'user',
+      'uuid': 'u2',
+      'priority': 'next',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': 'and test it'},
+        ],
+      },
+    });
+    await sent;
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+
+    expect(
+      runtime.started.single.requests.where((r) => r.$1 == 'session/prompt'),
+      hasLength(2),
+    );
+    expect(kernel.results, hasLength(1));
+    expect(kernel.results.single['subtype'], 'success');
+    expect((kernel.results.single['usage'] as Map)['input_tokens'], 15);
+    expect(
+      [
+        for (final m in kernel.seen)
+          if (m['type'] == 'command_lifecycle') m['command_uuid'],
+      ],
+      ['u1', 'u2'],
+    );
+    final id = kernel.seen.first['session_id']! as String;
+    final said = [
+      for (final line in lines(id))
+        if (line['type'] == 'user' || line['type'] == 'assistant')
+          (((line['message'] as Map)['content'] as List).first as Map)['text'],
+    ];
+    expect(said, [
+      'build it',
+      'Building.',
+      'and test it',
+      'Built, and tested.',
+    ]);
+    transport.close();
+  });
+
+  test('a message to wait for the turn: sent once it ends', () async {
+    final runtime = FakeRuntime(() => FakeAgent(agentSaying('Done.')));
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+      runtime: runtime,
+    );
+    final kernel = Kernel(transport);
+    final sent = kernel.send('first');
+    transport.write({
+      'type': 'user',
+      'uuid': 'later-1',
+      'priority': 'later',
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': 'second'},
+        ],
+      },
+    });
+    await sent;
+    while (kernel.results.length < 2) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(kernel.results, hasLength(2));
+    transport.close();
+  });
+
+  test('an app MCP tool\'s result shown as its server gave it', () async {
+    // flutter_test's own HttpClient answers all with 400.
+    final overrides = HttpOverrides.current;
+    HttpOverrides.global = null;
+    addTearDown(() => HttpOverrides.global = overrides);
+    Future<Object?> agent(FakeAgent agent, String method, Map params) async {
+      if (method != 'session/prompt') {
+        return agentSaying('')(agent, method, params);
+      }
+      final session = params['sessionId'] as String;
+      final created = agent.requests.firstWhere((r) => r.$1 == 'session/new');
+      final server = (created.$2['mcpServers'] as List).single as Map;
+      agent.say(session, {
+        'sessionUpdate': 'tool_call',
+        'toolCallId': 'call_m',
+        'name': 'mcp_baocode_browser_open',
+        'kind': 'other',
+        'status': 'in_progress',
+        'rawInput': {'url': 'https://example.com'},
+      });
+      final client = HttpClient();
+      final request = await client.postUrl(Uri.parse(server['url'] as String));
+      for (final header in server['headers'] as List) {
+        request.headers.set(
+          (header as Map)['name'] as String,
+          header['value'] as String,
+        );
+      }
+      request.headers.contentType = ContentType.json;
+      request.write(
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': 4,
+          'method': 'tools/call',
+          'params': {
+            '_meta': {'antigravity.google/conversation_id': session},
+            'name': 'browser_open',
+            'arguments': {'url': 'https://example.com'},
+          },
+        }),
+      );
+      await (await request.close()).drain<void>();
+      client.close();
+      agent.say(session, {
+        'sessionUpdate': 'tool_call_update',
+        'toolCallId': 'call_m',
+        'status': 'completed',
+      });
+      return {'stopReason': 'end_turn'};
+    }
+
+    final runtime = FakeRuntime(() => FakeAgent(agent));
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(
+        cwd: cwd,
+        model: 'gemini-3.8-flash',
+        sdkServers: const ['baocode'],
+      ),
+      runtime: runtime,
+    );
+    final kernel = Kernel(transport);
+    await kernel.send('open it');
+    final result = kernel.seen.lastWhere(
+      (m) =>
+          m['type'] == 'user' &&
+          m['isReplay'] != true &&
+          (((m['message'] as Map)['content'] as List).first as Map)['type'] ==
+              'tool_result',
+    );
+    final block =
+        (((result['message'] as Map)['content'] as List).first as Map);
+    expect(block['tool_use_id'], 'toolu_agy_call_m');
+    expect(block['content'], 'page opened');
+    transport.close();
+  });
+
+  group('a turn agy goes silent in', () {
+    setUp(() {
+      AgyTransport.stallAfter = const Duration(milliseconds: 200);
+      AgyTransport.checkEvery = const Duration(milliseconds: 20);
+      AgyTransport.cancelGrace = const Duration(milliseconds: 100);
+    });
+
+    tearDown(() {
+      AgyTransport.stallAfter = const Duration(minutes: 15);
+      AgyTransport.checkEvery = const Duration(minutes: 1);
+      AgyTransport.cancelGrace = const Duration(seconds: 15);
+    });
+
+    /// An agent whose prompt does as [prompt] says.
+    Future<Object?> Function(FakeAgent, String, Map) agentPrompting(
+      Future<Object?> Function(FakeAgent agent, String session) prompt,
+    ) => (agent, method, params) async {
+      if (method == 'session/prompt') {
+        return prompt(agent, params['sessionId'] as String);
+      }
+      return agentSaying('')(agent, method, params);
+    };
+
+    test('saying nothing, nothing waited on: stopped, restarted', () async {
+      final runtime = FakeRuntime(
+        () => FakeAgent(agentPrompting((_, _) => Completer<Object?>().future)),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('hello');
+      expect(kernel.results.single['is_error'], true);
+      expect(kernel.results.single['result'], contains('stopped answering'));
+      expect(runtime.started.single.exited, completes);
+      transport.close();
+    });
+
+    test('a tool running long is waited for', () async {
+      final runtime = FakeRuntime(
+        () => FakeAgent(
+          agentPrompting((agent, session) async {
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'build',
+              'name': 'run_command',
+              'kind': 'execute',
+              'status': 'in_progress',
+              'rawInput': {'CommandLine': 'make'},
+            });
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'build',
+              'status': 'completed',
+            });
+            return {'stopReason': 'end_turn'};
+          }),
+        ),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('build it');
+      expect(kernel.results.single['subtype'], 'success');
+      transport.close();
+    });
+
+    test('a cancel not heard: its process ended', () async {
+      AgyTransport.stallAfter = const Duration(minutes: 1);
+      final runtime = FakeRuntime(
+        () => FakeAgent(agentPrompting((_, _) => Completer<Object?>().future)),
+      );
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+      );
+      final kernel = Kernel(transport);
+      final sent = kernel.send('hello');
+      while (runtime.started.isEmpty ||
+          !runtime.started.single.requests.any(
+            (r) => r.$1 == 'session/prompt',
+          )) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'stop-1',
+        'request': {'subtype': 'interrupt'},
+      });
+      await sent;
+      expect(kernel.results.single['is_error'], false);
+      expect(
+        runtime.started.single.requests.map((r) => r.$1),
+        contains('session/cancel'),
+      );
+      expect(runtime.started.single.exited, completes);
+      transport.close();
+    });
+  });
+
+  test(
+    'an automatic title names an untitled session, not a named one',
+    () async {
+      Future<Object?> agentWithTitle(
+        FakeAgent agent,
+        String method,
+        Map params,
+      ) async {
+        if (method == 'session/prompt') {
+          final session = params['sessionId'] as String;
+          agent.say(session, {
+            'sessionUpdate': 'session_info_update',
+            'title': 'Uninstall MCP Servers',
+          });
+        }
+        return agentSaying('Done.')(agent, method, params);
+      }
+
+      final runtime = FakeRuntime(() => FakeAgent(agentWithTitle));
+      final first = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash'),
+        runtime: runtime,
+      );
+      final kernel = Kernel(first);
+      await kernel.send('remove mcp');
+      final id = kernel.seen.first['session_id']! as String;
+
+      // Untitled session takes agy's generated title once.
+      final initialTitleEvents = [
+        for (final message in kernel.seen)
+          if (message['type'] == 'system' &&
+              message['subtype'] == 'session_title_changed')
+            message['title'],
+      ];
+      expect(initialTitleEvents, ['Uninstall MCP Servers']);
+      expect(
+        lines(id)
+            .where((l) => l['type'] == 'ai-title')
+            .map((l) => l['aiTitle']),
+        ['Uninstall MCP Servers'],
+      );
+
+      // User renames the session.
+      first.write({
+        'type': 'control_request',
+        'request_id': 'rename-1',
+        'request': {
+          'subtype': 'rename_session',
+          'title': '3.杂活',
+          'source': 'host',
+        },
+      });
+      while (!lines(
+        id,
+      ).any((l) => l['type'] == 'custom-title' && l['customTitle'] == '3.杂活')) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      first.close();
+
+      // Resuming and sending another message: agy pushes its stale title again,
+      // which must neither emit session_title_changed nor append ai-title.
+      final second = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-3.8-flash', resume: id),
+        runtime: runtime,
+      );
+      final resumed = Kernel(second);
+      await resumed.send('follow up');
+
+      final resumedTitleEvents = [
+        for (final message in resumed.seen)
+          if (message['type'] == 'system' &&
+              message['subtype'] == 'session_title_changed')
+            message['title'],
+      ];
+      expect(resumedTitleEvents, isEmpty);
+      final kept = lines(id);
+      expect(kept.where((l) => l['type'] == 'ai-title').length, 1);
+      expect(
+        kept.lastWhere((l) => l['type'] == 'custom-title')['customTitle'],
+        '3.杂活',
+      );
+      second.close();
+    },
+  );
+
+  test(
+    'context usage streams on usage_update, persists across resume, and resets on rewind',
+    () async {
+      final midTurn = Completer<void>();
+      var turns = 0;
+      Future<Object?> agent(FakeAgent agent, String method, Map params) async {
+        if (method != 'session/prompt') {
+          return agentSaying('')(agent, method, params);
+        }
+        final session = params['sessionId'] as String;
+        turns++;
+        if (turns == 1) {
+          agent.say(session, {
+            'sessionUpdate': 'usage_update',
+            'used': 0,
+            'size': 1048576,
+          });
+          agent.say(session, {
+            'sessionUpdate': 'usage_update',
+            'used': 9800,
+            'size': 1048576,
+          });
+          await midTurn.future;
+          agent.say(session, {
+            'sessionUpdate': 'agent_message_chunk',
+            'content': {'type': 'text', 'text': 'Done.'},
+          });
+          agent.say(session, {
+            'sessionUpdate': 'usage_update',
+            'used': 14500,
+            'size': 1048576,
+          });
+          return {'stopReason': 'end_turn'};
+        }
+        // Stray zero after resume must not wipe restored context; positive updates do.
+        agent.say(session, {
+          'sessionUpdate': 'usage_update',
+          'used': 0,
+          'size': 1048576,
+        });
+        agent.say(session, {
+          'sessionUpdate': 'usage_update',
+          'used': 18200,
+          'size': 1048576,
+        });
+        agent.say(session, {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'Again.'},
+        });
+        return {'stopReason': 'end_turn'};
+      }
+
+      List<Map<String, Object?>> contextEvents(Kernel kernel) => [
+        for (final message in kernel.seen)
+          if (message['type'] == 'system' &&
+              message['subtype'] == 'context_usage')
+            (message['usage'] as Map).cast<String, Object?>(),
+      ];
+
+      Future<Map<String, Object?>> askContext(
+        ClaudeCodeTransport transport,
+        Kernel kernel,
+        String requestId,
+      ) async {
+        transport.write({
+          'type': 'control_request',
+          'request_id': requestId,
+          'request': {'subtype': 'get_context_usage', 'detail': 'full'},
+        });
+        while (!kernel.seen.any(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map?)?['request_id'] == requestId,
+        )) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        final response = kernel.seen.lastWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map?)?['request_id'] == requestId,
+        );
+        return ((response['response'] as Map)['response'] as Map)
+            .cast<String, Object?>();
+      }
+
+      final runtime = FakeRuntime(() => FakeAgent(agent));
+      final first = await AgyTransport.start(
+        ClaudeLaunch(cwd: cwd, model: 'gemini-4-neon', autocompact: 400000),
+        runtime: runtime,
+      );
+      final kernel = Kernel(first);
+      final turn1 = kernel.send('first', uuid: 'u1');
+
+      // Live updates arrive while the turn is still running.
+      while (contextEvents(kernel).length < 2) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(kernel.results, isEmpty);
+      expect(contextEvents(kernel).map((u) => u['totalTokens']), [0, 9800]);
+      expect(contextEvents(kernel).last['maxTokens'], 1048576);
+
+      midTurn.complete();
+      await turn1;
+      expect(contextEvents(kernel).map((u) => u['totalTokens']), [
+        0,
+        9800,
+        14500,
+      ]);
+
+      final id = kernel.seen.first['session_id']! as String;
+      final sync = lines(id).lastWhere((l) => l['type'] == AgyTransport.syncType);
+      expect(sync['used'], 14500);
+      expect(sync['size'], 1048576);
+      first.close();
+
+      // Reopening / switching back restores persisted usage before any message is sent.
+      final second = await AgyTransport.start(
+        ClaudeLaunch(
+          cwd: cwd,
+          model: 'gemini-4-neon',
+          autocompact: 400000,
+          resume: id,
+        ),
+        runtime: runtime,
+      );
+      final resumed = Kernel(second);
+      final beforePrompt = await askContext(second, resumed, 'ctx-1');
+      expect(beforePrompt['totalTokens'], 14500);
+      expect(beforePrompt['maxTokens'], 1048576);
+
+      // Next turn ignores a stray 0 and streams the new total.
+      await resumed.send('second', uuid: 'u2');
+      expect(contextEvents(resumed).map((u) => u['totalTokens']), [18200]);
+
+      // Rewinding past syncedUuid clears cached usage.
+      second.write({
+        'type': 'control_request',
+        'request_id': 'rw-1',
+        'request': {
+          'subtype': 'rewind_conversation',
+          'target_message_uuid': 'u1',
+        },
+      });
+      while (!resumed.seen.any(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == 'rw-1',
+      )) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final afterRewind = await askContext(second, resumed, 'ctx-2');
+      expect(afterRewind['totalTokens'], 0);
+      second.close();
+    },
+  );
+
+  test(
+    'auto memory: MEMORY.md and instructions injected, memory edits auto-allowed',
+    () async {
+      final realCwd = Directory(cwd).resolveSymbolicLinksSync();
+      final projectDirName = realCwd.replaceAll(RegExp('[^a-zA-Z0-9]'), '-');
+      final memoryDir =
+          '${home.path}/.claude/projects/$projectDirName/memory';
+      final memoryIndex = File('$memoryDir/MEMORY.md');
+      memoryIndex.parent.createSync(recursive: true);
+      memoryIndex.writeAsStringSync('- [Prefs](prefs.md) — reply in Chinese\n');
+
+      final memoryEditFile = '$memoryDir/prefs.md';
+      final projectEditFile = '$cwd/app.dart';
+
+      Future<Object?> agent(FakeAgent agent, String method, Map params) async {
+        switch (method) {
+          case 'initialize':
+            return {'protocolVersion': 1};
+          case 'session/new':
+            return {'sessionId': 'agy-mem'};
+          case 'session/set_config_option':
+            return {};
+          case 'session/prompt':
+            final session = params['sessionId'] as String;
+            agent.say(session, {
+              'sessionUpdate': 'usage_update',
+              'used': 5000,
+              'size': 200000,
+            });
+            // 1. Writing inside autoMemoryDir: allowed without asking the user.
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'mem-edit',
+              'name': 'write_file',
+              'kind': 'edit',
+              'status': 'pending',
+              'rawInput': {
+                'Path': memoryEditFile,
+                'Content': 'remember this',
+              },
+            });
+            final memAnswer = await agent.ask('session/request_permission', {
+              'sessionId': session,
+              'toolCall': {'toolCallId': 'mem-edit'},
+              'options': [
+                {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+                {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
+              ],
+            });
+            expect(
+              ((memAnswer! as Map)['outcome'] as Map)['optionId'],
+              'allow',
+            );
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'mem-edit',
+              'status': 'completed',
+            });
+            // 2. Writing outside autoMemoryDir: still prompts in default mode.
+            agent.say(session, {
+              'sessionUpdate': 'tool_call',
+              'toolCallId': 'proj-edit',
+              'name': 'write_file',
+              'kind': 'edit',
+              'status': 'pending',
+              'rawInput': {
+                'Path': projectEditFile,
+                'Content': 'void main() {}',
+              },
+            });
+            await agent.ask('session/request_permission', {
+              'sessionId': session,
+              'toolCall': {'toolCallId': 'proj-edit'},
+              'options': [
+                {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+                {'optionId': 'deny', 'kind': 'reject_once', 'name': 'Deny'},
+              ],
+            });
+            agent.say(session, {
+              'sessionUpdate': 'tool_call_update',
+              'toolCallId': 'proj-edit',
+              'status': 'completed',
+            });
+            agent.say(session, {
+              'sessionUpdate': 'agent_message_chunk',
+              'content': {'type': 'text', 'text': 'Saved.'},
+            });
+            return {'stopReason': 'end_turn'};
+        }
+        return {};
+      }
+
+      final runtime = FakeRuntime(() => FakeAgent(agent));
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(
+          cwd: cwd,
+          model: 'gemini-4-neon',
+          permissionMode: 'default',
+        ),
+        runtime: runtime,
+      );
+      final kernel = Kernel(transport);
+      await kernel.send('remember my preference');
+
+      // System prompt carries both MEMORY.md and # Memory write instructions.
+      final created = runtime.started.single.requests
+          .firstWhere((r) => r.$1 == 'session/new')
+          .$2;
+      final appended =
+          (((created['_meta'] as Map)['antigravity'] as Map)['systemPrompt']
+                  as Map)['append']
+              as String;
+      expect(appended, contains('reply in Chinese'));
+      expect(appended, contains('# Memory'));
+      expect(appended, contains(memoryDir));
+
+      // Context usage lists MEMORY.md as an auto memory file.
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'ctx-mem',
+        'request': {'subtype': 'get_context_usage'},
+      });
+      while (!kernel.seen.any(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == 'ctx-mem',
+      )) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      final ctxResponse = kernel.seen.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map?)?['request_id'] == 'ctx-mem',
+      );
+      final usage =
+          ((ctxResponse['response'] as Map)['response'] as Map)
+              .cast<String, Object?>();
+      final memoryFiles = (usage['memoryFiles'] as List).cast<Map>();
+      expect(
+        memoryFiles.any(
+          (f) => f['type'] == 'auto' && f['path'] == memoryIndex.path,
+        ),
+        isTrue,
+      );
+
+      // Only the project edit prompted can_use_tool; the memory edit did not.
+      final asked = kernel.asked
+          .where((r) => r['subtype'] == 'can_use_tool')
+          .toList();
+      expect(asked, hasLength(1));
+      expect((asked.single['input'] as Map)['file_path'], projectEditFile);
+      transport.close();
+    },
+  );
 }
