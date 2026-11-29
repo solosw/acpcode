@@ -2364,6 +2364,33 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarExpandAll => '全部展开';
 
   @override
+  String get sidebarAttentionTitle => '最近关注';
+
+  @override
+  String get sidebarAttentionNeedsYou => '需要关注';
+
+  @override
+  String get sidebarAttentionRecentCompleted => '最近完成';
+
+  @override
+  String get sidebarAttentionMarkAllRead => '全部标为已读';
+
+  @override
+  String get sidebarAttentionEmpty => '暂无需要关注的对话';
+
+  @override
+  String get sidebarAttentionApproval => '待审批';
+
+  @override
+  String get sidebarAttentionQuestion => '待回答';
+
+  @override
+  String get sidebarAttentionPlan => '计划待确认';
+
+  @override
+  String get sidebarAttentionNewReply => '新回复';
+
+  @override
   String get sidebarNoMatchingAgents => '没有匹配的智能体';
 
   @override
@@ -2507,11 +2534,11 @@ class AppLocalizationsZh extends AppLocalizations {
   String get forkUnavailable => '此对话暂不能 Fork：要先发过消息，且所用的智能体支持 Fork。';
 
   @override
-  String get sidebarFoldAsides => '收起 /btw 子对话';
+  String get sidebarFoldAsides => '收起子对话';
 
   @override
   String sidebarUnfoldAsides(int count) {
-    return '展开 $count 个 /btw 子对话';
+    return '展开 $count 个子对话';
   }
 
   @override
@@ -6361,6 +6388,44 @@ class AppLocalizationsZh extends AppLocalizations {
       '例如 .git, node_modules, *.log';
 
   @override
+  String get gitAutoFetchSetting => 'Git 自动获取';
+
+  @override
+  String get gitAutoFetchSettingDescription =>
+      '定期在后台获取当前分支的远端更新，无需手动获取即可看到落后提交数。（git.autofetchInterval）';
+
+  @override
+  String get gitAutoFetchOff => '关闭';
+
+  @override
+  String gitAutoFetchMinutes(int minutes) {
+    return '每 $minutes 分钟';
+  }
+
+  @override
+  String gitAutoFetchSeconds(int seconds) {
+    return '每 $seconds 秒';
+  }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Git 提交信息生成规则';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      '自动生成提交信息时遵循的自定义规则。留空则使用内置规则。（git.commitMessagePrompt）';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      '例如：使用中文、Conventional Commits 格式，以图标开头（✨ feat:、🐛 fix:），不超过 100 字。';
+
+  @override
+  String get gitCommitMessagePromptReset => '重置';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git 提交信息 提示词 规则 署名 窗口 排除 ide claude commit message prompt';
+
+  @override
   String get claudePathSetting => '路径';
 
   @override
@@ -7191,6 +7256,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelsProtocolAnthropic => 'Anthropic 兼容';
 
   @override
+  String get modelsProtocolGemini => 'Gemini 兼容';
+
+  @override
   String get modelsConnection => '连接';
 
   @override
@@ -7211,7 +7279,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'OpenAI 接口经本地代理转换 Claude Code 的请求和响应。';
+      'OpenAI 与 Gemini 接口经本地代理转换 Claude Code 的请求和响应。';
 
   @override
   String get modelsBaseUrl => 'Base URL';
@@ -7222,6 +7290,10 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsBaseUrlOpenAIHint => '按上游文档填写；路径里没有版本号（…/v1）时自动加 /v1。';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      '按上游文档填写（通常以 /v1beta 结尾）；只填域名时自动补 /v1beta。';
 
   @override
   String get modelsCustomUrls => '自定义地址';
@@ -7682,7 +7754,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      '这个模型的请求发往哪种接口，Base URL 和 Key 与上游相同。中转站同时提供多种接口时，可以让 Claude 模型走 Anthropic 接口、GPT 模型走 Responses。';
+      '这个模型的请求发往哪种接口，Base URL 和 Key 与上游相同。中转站同时提供多种接口时，可以让 Claude 模型走 Anthropic 接口、GPT 模型走 Responses、Gemini 模型走 Gemini 兼容。';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -14475,4 +14547,75 @@ class AppLocalizationsZh extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name”已存在，要替换它吗？';
   }
+
+  @override
+  String get mobileRemoteScreen => '远程屏幕与控制';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      '通过端到端加密通道，在已配对的手机上实时查看或操作这台电脑的屏幕。';
+
+  @override
+  String get mobileScreenAllowView => '允许已配对设备查看屏幕';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      '允许已配对的手机实时查看这台电脑的屏幕。查看期间顶部会显示状态提示条，可随时停止。';
+
+  @override
+  String get mobileScreenAllowControl => '允许远程操作键鼠';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      '允许已配对的手机在电脑上移动光标、点击、滚动和输入文字。';
+
+  @override
+  String get mobileScreenPermissionScreen => '屏幕录制权限';
+
+  @override
+  String get mobileScreenPermissionScreenMissing => 'macOS 需要此权限才能采集并传输屏幕画面。';
+
+  @override
+  String get mobileScreenPermissionInput => '辅助功能权限';
+
+  @override
+  String get mobileScreenPermissionInputMissing => 'macOS 需要此权限才能远程操控鼠标和键盘。';
+
+  @override
+  String get mobileScreenPermissionGranted => '已授权';
+
+  @override
+  String get mobileScreenOpenSettings => '前往系统设置';
+
+  @override
+  String get mobileScreenRefreshPermissions => '刷新权限状态';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device 正在查看此屏幕';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device 正在查看「$display」';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device 正在控制这台电脑';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device 正在控制「$display」';
+  }
+
+  @override
+  String get mobileScreenBannerStop => '停止';
+
+  @override
+  String get mobileScreenBannerStopTooltip => '立即断开远程屏幕连接';
+
+  @override
+  String get mobileScreenDefaultDevice => '手机';
 }

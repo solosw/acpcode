@@ -802,6 +802,14 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _findReveals = _find.reveals;
     final match = _find.currentMatch;
     if (match == null) return;
+    if (match.promptUuid case final prompt?) {
+      final session = _session;
+      if (session != null && session.hasEarlierHistory) {
+        _find.expectingEarlier(match);
+        unawaited(session.loadUntil(prompt));
+      }
+      return;
+    }
     final index = match.item;
     _setAnchored(false);
     if (_isHidden(index)) {
@@ -2266,6 +2274,15 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _refold();
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
+      // Keep the tail of a split turn visible when earlier history joins it.
+      if (moved < _feed.itemCount) {
+        if (_folds.workAt(moved) case final fold? when fold.start < moved) {
+          _foldOpen[fold.key] = true;
+        }
+        if (_folds.stepsAt(moved) case final fold? when fold.start < moved) {
+          _foldOpen[fold.key] = true;
+        }
+      }
       if (_keepAbove(moved)) {
         _held = null;
       } else if (_held case (:final index, :final above)) {

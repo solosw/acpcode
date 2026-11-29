@@ -2441,6 +2441,33 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
+  String get sidebarAttentionTitle => 'Recent attention';
+
+  @override
+  String get sidebarAttentionNeedsYou => 'Needs attention';
+
+  @override
+  String get sidebarAttentionRecentCompleted => 'Recently completed';
+
+  @override
+  String get sidebarAttentionMarkAllRead => 'Mark all read';
+
+  @override
+  String get sidebarAttentionEmpty => 'No conversations need attention';
+
+  @override
+  String get sidebarAttentionApproval => 'Needs approval';
+
+  @override
+  String get sidebarAttentionQuestion => 'Needs answer';
+
+  @override
+  String get sidebarAttentionPlan => 'Plan ready';
+
+  @override
+  String get sidebarAttentionNewReply => 'New reply';
+
+  @override
   String get sidebarNoMatchingAgents => 'No matching agents';
 
   @override
@@ -2599,15 +2626,15 @@ class AppLocalizationsEn extends AppLocalizations {
       'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.';
 
   @override
-  String get sidebarFoldAsides => 'Hide /btw Conversations';
+  String get sidebarFoldAsides => 'Hide Sub-conversations';
 
   @override
   String sidebarUnfoldAsides(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: 'Show its $count /btw conversations',
-      one: 'Show its /btw conversation',
+      other: 'Show its $count sub-conversations',
+      one: 'Show its sub-conversation',
     );
     return '$_temp0';
   }
@@ -6776,6 +6803,50 @@ class AppLocalizationsEn extends AppLocalizations {
       'e.g. .git, node_modules, *.log';
 
   @override
+  String get gitAutoFetchSetting => 'Git auto-fetch';
+
+  @override
+  String get gitAutoFetchSettingDescription =>
+      'Periodically fetch the current branch\'s remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)';
+
+  @override
+  String get gitAutoFetchOff => 'Off';
+
+  @override
+  String gitAutoFetchMinutes(int minutes) {
+    String _temp0 = intl.Intl.pluralLogic(
+      minutes,
+      locale: localeName,
+      other: 'Every $minutes minutes',
+      one: 'Every 1 minute',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String gitAutoFetchSeconds(int seconds) {
+    return 'Every $seconds seconds';
+  }
+
+  @override
+  String get gitCommitMessagePromptSetting => 'Git commit message rules';
+
+  @override
+  String get gitCommitMessagePromptSettingDescription =>
+      'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)';
+
+  @override
+  String get gitCommitMessagePromptPlaceholder =>
+      'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.';
+
+  @override
+  String get gitCommitMessagePromptReset => 'Reset';
+
+  @override
+  String get settingsGeneralKeywords =>
+      'git commit message prompt rules attribution window ide claude';
+
+  @override
   String get claudePathSetting => 'Path';
 
   @override
@@ -7644,6 +7715,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsProtocolAnthropic => 'Anthropic-compatible';
 
   @override
+  String get modelsProtocolGemini => 'Gemini-compatible';
+
+  @override
   String get modelsConnection => 'Connection';
 
   @override
@@ -7664,7 +7738,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsProtocolDescription =>
-      'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
+      'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.';
 
   @override
   String get modelsBaseUrl => 'Base URL';
@@ -7676,6 +7750,10 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get modelsBaseUrlOpenAIHint =>
       'As the upstream documents it; without a version in its path (…/v1), /v1 is added.';
+
+  @override
+  String get modelsBaseUrlGeminiHint =>
+      'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.';
 
   @override
   String get modelsCustomUrls => 'Custom URLs';
@@ -8150,7 +8228,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get modelsEndpointDescription =>
-      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.';
+      'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.';
 
   @override
   String get modelsModelEndpointUrlDescription =>
@@ -15324,4 +15402,77 @@ class AppLocalizationsEn extends AppLocalizations {
   String remoteBrowserReplace(String name) {
     return '“$name” already exists. Replace it?';
   }
+
+  @override
+  String get mobileRemoteScreen => 'Remote Screen & Control';
+
+  @override
+  String get mobileRemoteScreenDescription =>
+      'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.';
+
+  @override
+  String get mobileScreenAllowView => 'Allow Screen Viewing';
+
+  @override
+  String get mobileScreenAllowViewDescription =>
+      'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.';
+
+  @override
+  String get mobileScreenAllowControl => 'Allow Remote Mouse & Keyboard';
+
+  @override
+  String get mobileScreenAllowControlDescription =>
+      'Paired phones can move the cursor, click, scroll, and type on this computer.';
+
+  @override
+  String get mobileScreenPermissionScreen => 'Screen Recording Permission';
+
+  @override
+  String get mobileScreenPermissionScreenMissing =>
+      'Required by macOS to capture and stream your screen.';
+
+  @override
+  String get mobileScreenPermissionInput => 'Accessibility Permission';
+
+  @override
+  String get mobileScreenPermissionInputMissing =>
+      'Required by macOS to control the mouse and keyboard remotely.';
+
+  @override
+  String get mobileScreenPermissionGranted => 'Granted';
+
+  @override
+  String get mobileScreenOpenSettings => 'Open System Settings';
+
+  @override
+  String get mobileScreenRefreshPermissions => 'Refresh Permissions';
+
+  @override
+  String mobileScreenBannerViewing(String device) {
+    return '$device is viewing your screen';
+  }
+
+  @override
+  String mobileScreenBannerViewingDisplay(String device, String display) {
+    return '$device is viewing $display';
+  }
+
+  @override
+  String mobileScreenBannerControlling(String device) {
+    return '$device is controlling this computer';
+  }
+
+  @override
+  String mobileScreenBannerControllingDisplay(String device, String display) {
+    return '$device is controlling $display';
+  }
+
+  @override
+  String get mobileScreenBannerStop => 'Stop';
+
+  @override
+  String get mobileScreenBannerStopTooltip => 'Stop remote screen session';
+
+  @override
+  String get mobileScreenDefaultDevice => 'Phone';
 }

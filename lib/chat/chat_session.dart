@@ -164,6 +164,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       usage: usage ?? (historyCount > 0 ? MockConversation.usage : null),
       queuedInPlace: _queuedInPlace,
     );
+    draft.addListener(_draftChanged);
     _connect(kernel ?? this.kernels.first);
   }
 
@@ -414,6 +415,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Reads some more of the conversation, before what was.
   Future<void> loadEarlier() => switch (_kernel) {
     final LoadsHistory kernel => kernel.loadEarlier(),
+    _ => Future.value(),
+  };
+
+  /// Searches unloaded earlier turns for [pattern] via the session's turn
+  /// index. Returns matching turns oldest first, or empty when unavailable.
+  Future<List<({String promptUuid, int occurrences})>> searchEarlier(
+    RegExp pattern,
+  ) => switch (_kernel) {
+    final LoadsHistory kernel => kernel.searchEarlier(pattern),
+    _ => Future.value(const []),
+  };
+
+  /// Loads earlier history back at least through the turn starting at
+  /// [promptUuid].
+  Future<void> loadUntil(String promptUuid) => switch (_kernel) {
+    final LoadsHistory kernel => kernel.loadUntil(promptUuid),
     _ => Future.value(),
   };
 
@@ -1310,15 +1327,17 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`).
-  void send(
+  /// shown (each a `<system-reminder>`). [fromDraft] restores the composer
+  /// draft’s queue position when it was opened with [editQueued].
+  String? send(
     ComposerMessage message, {
     bool now = false,
+    bool fromDraft = false,
     OpenEditor? Function()? editor,
     UserPlace? from,
     List<String> notes = const [],
   }) {
-    if (message.isEmpty || !canSend) return;
+    if (message.isEmpty || !canSend) return null;
     if (_kernel is AcpKernel && message.text.trim().startsWith('/')) {
       final parts = message.text.trim().split(RegExp(r'\s+'));
       (_kernel as AcpKernel).runCommand(
@@ -1326,7 +1345,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         parts.length > 1 ? parts.skip(1).join(' ') : '',
         now,
       );
-      return;
+      return null;
+    }
+    int? targetIndex;
+    if (fromDraft && _editBeforeIds != null) {
+      final before = _editBeforeIds!;
+      _editBeforeIds = null;
+      if (!now) {
+        final current = _transcript.queued;
+        for (final afterId in before) {
+          final at = current.indexWhere((item) => item.$1 == afterId);
+          if (at >= 0) {
+            targetIndex = at;
+            break;
+          }
+        }
+      }
     }
     final turn = KernelTurn(
       id: newTurnId(),
@@ -1353,6 +1387,12 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       unawaited(_activeReview?.begin(roots: _reviewRoots));
     }
     _kernel.send(turn);
+    if (targetIndex != null) {
+      if (_kernel case final QueuesMessages kernel) {
+        kernel.moveQueued(turn.id, targetIndex);
+      }
+    }
+    return turn.id;
   }
 
   /// Where the agent finds [images] as files: they reach it as pictures
@@ -1393,23 +1433,43 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// their ids: the next first. Not in the conversation until taken up.
   List<(String, UserMessageItem)> get queued => _transcript.queued;
 
-  /// Takes back the queued message [id].
-  void cancelQueued(String id) {
+  /// Takes back the queued message [id]; returns whether it was cancelled
+  /// before starting.
+  Future<bool> cancelQueued(String id) async {
     if (_kernel case final QueuesMessages kernel) {
-      unawaited(kernel.cancelQueued(id));
+      return kernel.cancelQueued(id);
+    }
+    return false;
+  }
+
+  /// Queued ids that followed a message taken back via [editQueued]: resending
+  /// from the composer places the edited message ahead of the first of these
+  /// still waiting in the queue instead of appending it to the end.
+  List<String>? _editBeforeIds;
+
+  void _draftChanged() {
+    if (_editBeforeIds == null) return;
+    if (draft.pendingMessage == null &&
+        (draft.content?.trim().isEmpty ?? true) &&
+        draft.images.isEmpty) {
+      _editBeforeIds = null;
     }
   }
 
   /// Takes back the queued message [id] to be edited: into the composer's
-  /// [draft], once taken back (not if it started meanwhile).
+  /// [draft], once taken back (not if it started meanwhile). Remembers its
+  /// slot in the queue so resending restores its original order.
   Future<void> editQueued(String id) async {
-    final message = _transcript.queued
-        .where((queued) => queued.$1 == id)
-        .firstOrNull
-        ?.$2;
-    if (message == null) return;
+    final queued = _transcript.queued;
+    final index = queued.indexWhere((item) => item.$1 == id);
+    if (index < 0) return;
+    final message = queued[index].$2;
+    final afterIds = [
+      for (var i = index + 1; i < queued.length; i++) queued[i].$1,
+    ];
     if (_kernel case final QueuesMessages kernel
         when await kernel.cancelQueued(id) && !_disposed) {
+      _editBeforeIds = afterIds;
       draft.restore(message.text, message.images);
     }
   }
@@ -1538,6 +1598,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   @override
   void dispose() {
     _disposed = true;
+    draft.removeListener(_draftChanged);
     if (!_reviewClosed.isCompleted) _reviewClosed.complete();
     _quietTimer?.cancel();
     _reviewScanTimer?.cancel();

@@ -4406,6 +4406,60 @@ abstract class AppLocalizations {
   /// **'Expand All'**
   String get sidebarExpandAll;
 
+  /// Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed.
+  ///
+  /// In en, this message translates to:
+  /// **'Recent attention'**
+  String get sidebarAttentionTitle;
+
+  /// No description provided for @sidebarAttentionNeedsYou.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs attention'**
+  String get sidebarAttentionNeedsYou;
+
+  /// No description provided for @sidebarAttentionRecentCompleted.
+  ///
+  /// In en, this message translates to:
+  /// **'Recently completed'**
+  String get sidebarAttentionRecentCompleted;
+
+  /// No description provided for @sidebarAttentionMarkAllRead.
+  ///
+  /// In en, this message translates to:
+  /// **'Mark all read'**
+  String get sidebarAttentionMarkAllRead;
+
+  /// No description provided for @sidebarAttentionEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No conversations need attention'**
+  String get sidebarAttentionEmpty;
+
+  /// No description provided for @sidebarAttentionApproval.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs approval'**
+  String get sidebarAttentionApproval;
+
+  /// No description provided for @sidebarAttentionQuestion.
+  ///
+  /// In en, this message translates to:
+  /// **'Needs answer'**
+  String get sidebarAttentionQuestion;
+
+  /// No description provided for @sidebarAttentionPlan.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan ready'**
+  String get sidebarAttentionPlan;
+
+  /// No description provided for @sidebarAttentionNewReply.
+  ///
+  /// In en, this message translates to:
+  /// **'New reply'**
+  String get sidebarAttentionNewReply;
+
   /// No description provided for @sidebarNoMatchingAgents.
   ///
   /// In en, this message translates to:
@@ -4640,16 +4694,16 @@ abstract class AppLocalizations {
   /// **'This conversation can\'t be forked: it needs a message first, and its agent has to support forking.'**
   String get forkUnavailable;
 
-  /// The arrow on a sidebar row with conversations asked beside it (/btw) listed under it: no longer lists them.
+  /// The arrow on a sidebar row with sub-conversations listed under it: no longer lists them.
   ///
   /// In en, this message translates to:
-  /// **'Hide /btw Conversations'**
+  /// **'Hide Sub-conversations'**
   String get sidebarFoldAsides;
 
-  /// The arrow, or the tag, on a sidebar row whose conversations asked beside it (/btw) are hidden: lists them under it again.
+  /// The arrow, or the tag, on a sidebar row whose sub-conversations are hidden: lists them under it again.
   ///
   /// In en, this message translates to:
-  /// **'{count, plural, =1{Show its /btw conversation} other{Show its {count} /btw conversations}}'**
+  /// **'{count, plural, =1{Show its sub-conversation} other{Show its {count} sub-conversations}}'**
   String sidebarUnfoldAsides(int count);
 
   /// No description provided for @sidebarShowMore.
@@ -10983,6 +11037,66 @@ abstract class AppLocalizations {
   /// **'e.g. .git, node_modules, *.log'**
   String get explorerExcludeSettingPlaceholder;
 
+  /// No description provided for @gitAutoFetchSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Git auto-fetch'**
+  String get gitAutoFetchSetting;
+
+  /// No description provided for @gitAutoFetchSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Periodically fetch the current branch\'s remote in the background so incoming commits appear without a manual Fetch. (git.autofetchInterval)'**
+  String get gitAutoFetchSettingDescription;
+
+  /// No description provided for @gitAutoFetchOff.
+  ///
+  /// In en, this message translates to:
+  /// **'Off'**
+  String get gitAutoFetchOff;
+
+  /// No description provided for @gitAutoFetchMinutes.
+  ///
+  /// In en, this message translates to:
+  /// **'{minutes, plural, =1{Every 1 minute} other{Every {minutes} minutes}}'**
+  String gitAutoFetchMinutes(int minutes);
+
+  /// No description provided for @gitAutoFetchSeconds.
+  ///
+  /// In en, this message translates to:
+  /// **'Every {seconds} seconds'**
+  String gitAutoFetchSeconds(int seconds);
+
+  /// No description provided for @gitCommitMessagePromptSetting.
+  ///
+  /// In en, this message translates to:
+  /// **'Git commit message rules'**
+  String get gitCommitMessagePromptSetting;
+
+  /// No description provided for @gitCommitMessagePromptSettingDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Custom rules for Generate Commit Message. Leave empty to use the built-in rules. (git.commitMessagePrompt)'**
+  String get gitCommitMessagePromptSettingDescription;
+
+  /// No description provided for @gitCommitMessagePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'e.g. Write in Chinese using Conventional Commits with an emoji prefix (✨ feat:, 🐛 fix:), under 100 characters.'**
+  String get gitCommitMessagePromptPlaceholder;
+
+  /// No description provided for @gitCommitMessagePromptReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get gitCommitMessagePromptReset;
+
+  /// No description provided for @settingsGeneralKeywords.
+  ///
+  /// In en, this message translates to:
+  /// **'git commit message prompt rules attribution window ide claude'**
+  String get settingsGeneralKeywords;
+
   /// No description provided for @claudePathSetting.
   ///
   /// In en, this message translates to:
@@ -12429,6 +12543,12 @@ abstract class AppLocalizations {
   /// **'Anthropic-compatible'**
   String get modelsProtocolAnthropic;
 
+  /// No description provided for @modelsProtocolGemini.
+  ///
+  /// In en, this message translates to:
+  /// **'Gemini-compatible'**
+  String get modelsProtocolGemini;
+
   /// No description provided for @modelsConnection.
   ///
   /// In en, this message translates to:
@@ -12468,7 +12588,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsProtocolDescription.
   ///
   /// In en, this message translates to:
-  /// **'OpenAI\'s APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
+  /// **'OpenAI and Gemini APIs go through the local proxy, which translates Claude Code\'s requests and the answers.'**
   String get modelsProtocolDescription;
 
   /// No description provided for @modelsBaseUrl.
@@ -12488,6 +12608,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'As the upstream documents it; without a version in its path (…/v1), /v1 is added.'**
   String get modelsBaseUrlOpenAIHint;
+
+  /// No description provided for @modelsBaseUrlGeminiHint.
+  ///
+  /// In en, this message translates to:
+  /// **'As the upstream documents it (usually ending in /v1beta); a bare host gets /v1beta.'**
+  String get modelsBaseUrlGeminiHint;
 
   /// No description provided for @modelsCustomUrls.
   ///
@@ -13290,7 +13416,7 @@ abstract class AppLocalizations {
   /// No description provided for @modelsEndpointDescription.
   ///
   /// In en, this message translates to:
-  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one and its GPT at Responses, say.'**
+  /// **'Which API this model\'s requests go to, at the upstream\'s base URL and with its key: on a relay that serves several, its Claude models at the Anthropic one, its GPT at Responses and its Gemini at Gemini-compatible, say.'**
   String get modelsEndpointDescription;
 
   /// No description provided for @modelsModelEndpointUrlDescription.
@@ -24917,6 +25043,126 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'“{name}” already exists. Replace it?'**
   String remoteBrowserReplace(String name);
+
+  /// No description provided for @mobileRemoteScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Remote Screen & Control'**
+  String get mobileRemoteScreen;
+
+  /// No description provided for @mobileRemoteScreenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'View and control this computer\'s screen from paired phones over an end-to-end encrypted channel.'**
+  String get mobileRemoteScreenDescription;
+
+  /// No description provided for @mobileScreenAllowView.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Screen Viewing'**
+  String get mobileScreenAllowView;
+
+  /// No description provided for @mobileScreenAllowViewDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can view this computer\'s screen in real time. A status bar appears while viewing is active.'**
+  String get mobileScreenAllowViewDescription;
+
+  /// No description provided for @mobileScreenAllowControl.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow Remote Mouse & Keyboard'**
+  String get mobileScreenAllowControl;
+
+  /// No description provided for @mobileScreenAllowControlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Paired phones can move the cursor, click, scroll, and type on this computer.'**
+  String get mobileScreenAllowControlDescription;
+
+  /// No description provided for @mobileScreenPermissionScreen.
+  ///
+  /// In en, this message translates to:
+  /// **'Screen Recording Permission'**
+  String get mobileScreenPermissionScreen;
+
+  /// No description provided for @mobileScreenPermissionScreenMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to capture and stream your screen.'**
+  String get mobileScreenPermissionScreenMissing;
+
+  /// No description provided for @mobileScreenPermissionInput.
+  ///
+  /// In en, this message translates to:
+  /// **'Accessibility Permission'**
+  String get mobileScreenPermissionInput;
+
+  /// No description provided for @mobileScreenPermissionInputMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'Required by macOS to control the mouse and keyboard remotely.'**
+  String get mobileScreenPermissionInputMissing;
+
+  /// No description provided for @mobileScreenPermissionGranted.
+  ///
+  /// In en, this message translates to:
+  /// **'Granted'**
+  String get mobileScreenPermissionGranted;
+
+  /// No description provided for @mobileScreenOpenSettings.
+  ///
+  /// In en, this message translates to:
+  /// **'Open System Settings'**
+  String get mobileScreenOpenSettings;
+
+  /// No description provided for @mobileScreenRefreshPermissions.
+  ///
+  /// In en, this message translates to:
+  /// **'Refresh Permissions'**
+  String get mobileScreenRefreshPermissions;
+
+  /// No description provided for @mobileScreenBannerViewing.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing your screen'**
+  String mobileScreenBannerViewing(String device);
+
+  /// No description provided for @mobileScreenBannerViewingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is viewing {display}'**
+  String mobileScreenBannerViewingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerControlling.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling this computer'**
+  String mobileScreenBannerControlling(String device);
+
+  /// No description provided for @mobileScreenBannerControllingDisplay.
+  ///
+  /// In en, this message translates to:
+  /// **'{device} is controlling {display}'**
+  String mobileScreenBannerControllingDisplay(String device, String display);
+
+  /// No description provided for @mobileScreenBannerStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get mobileScreenBannerStop;
+
+  /// No description provided for @mobileScreenBannerStopTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop remote screen session'**
+  String get mobileScreenBannerStopTooltip;
+
+  /// No description provided for @mobileScreenDefaultDevice.
+  ///
+  /// In en, this message translates to:
+  /// **'Phone'**
+  String get mobileScreenDefaultDevice;
 }
 
 class _AppLocalizationsDelegate

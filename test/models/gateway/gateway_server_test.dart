@@ -917,6 +917,7 @@ void main() {
       for (final protocol in [
         ProviderProtocol.anthropic,
         ProviderProtocol.openaiChat,
+        ProviderProtocol.gemini,
       ]) {
         await providers.save(provider.copyWith(protocol: protocol));
         upstream.reply = (request, body) async {
@@ -949,7 +950,8 @@ void main() {
           '/v1/messages',
           body: _body('anthropic'),
         );
-        expect(redirected.status, greaterThanOrEqualTo(400));
+        expect(redirected.status, 502);
+        expect(redirected.text, contains('The upstream redirected the request.'));
         expect(upstream.seen.length, count + 1);
       }
     },

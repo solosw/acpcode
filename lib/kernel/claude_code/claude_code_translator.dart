@@ -183,8 +183,22 @@ class ClaudeTranslator {
 
   /// Whether [path] is a plan file: one in a `plans` folder, where Claude
   /// Code keeps them (`~/.claude/plans/`, or the `plansDirectory` set).
-  static bool isPlanPath(String path) =>
-      path.split(RegExp(r'[/\\]')).contains('plans');
+  static bool isPlanPath(String path) {
+    final segments = path.split(RegExp(r'[/\\]'));
+    if (segments.contains('plans')) return true;
+    final length = segments.length;
+    if (length < 4 ||
+        segments[length - 4] != 'antigravity-cli' ||
+        segments[length - 3] != 'brain' ||
+        segments[length - 2].isEmpty) {
+      return false;
+    }
+    final file = segments.last.toLowerCase();
+    return file.length > 3 &&
+        file.endsWith('.md') &&
+        file != 'task.md' &&
+        file != 'walkthrough.md';
+  }
 
   /// The round of planning under way: the id its card is at. Over once
   /// the plan is put to the user.
@@ -858,6 +872,7 @@ class ClaudeTranslator {
             block['name'] as String,
             _map(block['input']),
             parent,
+            planArtifact: message['planArtifact'] as bool?,
           );
       }
     }
@@ -1089,8 +1104,9 @@ class ClaudeTranslator {
     String id,
     String name,
     Map<String, Object?> input,
-    String? parent,
-  ) {
+    String? parent, {
+    bool? planArtifact,
+  }) {
     final known = _tools[id];
     // The streamed start has no input yet; the whole message fills it in.
     final tool = _Tool(
@@ -1101,7 +1117,7 @@ class ClaudeTranslator {
       known?.startedAt,
     );
     _tools[id] = tool;
-    if (tool.parent == null && _isPlanCall(name, input)) {
+    if (tool.parent == null && (planArtifact ?? _isPlanCall(name, input))) {
       return _planCall(id, name, input);
     }
     if (known == null && !replaying) _unanswered.add(id);

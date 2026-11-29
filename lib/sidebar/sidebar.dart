@@ -46,6 +46,7 @@ import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_dialog.dart';
+import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
 import '../theme/svg_icons.dart';
@@ -956,9 +957,9 @@ class _SidebarState extends State<Sidebar>
             _workspace.listsInSidebar(thread))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
-    // Asides under the one each was asked beside, where that one is
-    // listed with them (both archived, or neither): not in groups of
-    // their own.
+    // Sub-conversations (/btw asides and delegated child conversations)
+    // nested under their parent whenever the parent is listed with them
+    // (both archived, or neither), including cross-project children.
     final listed = threads.toSet();
     _asides = {
       for (final MapEntry(key: parent, value: asides)
@@ -966,7 +967,8 @@ class _SidebarState extends State<Sidebar>
         if (listed.contains(parent))
           parent: [
             for (final aside in asides)
-              if (listed.contains(aside) && aside.archived == parent.archived)
+              if (_workspace.listsInSidebar(aside) &&
+                  aside.archived == parent.archived)
                 aside,
           ],
     }..removeWhere((_, asides) => asides.isEmpty);
@@ -1087,107 +1089,110 @@ class _SidebarState extends State<Sidebar>
   Widget _buildContent() {
     return ListenableBuilder(
       listenable: _workspace,
-      builder: (context, _) => Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // The toggle lives in the window's header on Windows (see
-          // window_header/), which is where this row would have been.
-          if (!WindowControls.drawsHeader) _buildTopBar(),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              8,
-              AppMetrics.contentInset,
-              8,
-              6,
-            ),
-            // A new chat picks its folder over its input (see
-            // NewChatFolderBar): a folder first only without any.
-            child: _NewAgentButton(
-              onTap: switch (_workspace.sidebarHost) {
-                final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
-                  () => widget.onOpenFolderOn?.call(host),
-                null when _workspace.sidebarProjectsHere.isEmpty =>
-                  _workspace.defaultTaskDirectory != null
-                      ? () => _create(_workspace.openDefaultTaskProject())
-                      : widget.onOpenFolder ?? () {},
-                _ => _create,
-              },
-            ),
-          ),
-          if (switch (_workspace.sidebarHost) {
-                final host? when widget.onOpenFolderOn != null =>
-                  () => widget.onOpenFolderOn!(host),
-                null => widget.onOpenFolder,
-                _ => null,
-              }
-              case final open?)
-            _NavRow(
-              icon: Codicons.folderOpened,
-              label: context.l10n.sidebarOpenProject,
-              onTap: open,
-            ),
-          if (_workspace.defaultTaskDirectory != null ||
-              _workspace.sidebarHost != null)
-            _NavRow(
-              icon: Codicons.home,
-              label: context.l10n.defaultTasksTitle,
-              onTap: _createDefaultTask,
-            ),
-          if (widget.onSearch case final search?)
-            _NavRow(
-              icon: Codicons.search,
-              label: context.l10n.sidebarSearch,
-              hover: ChatKeys.titleWithKey(
-                context.l10n.cmdChatSearch,
-                ChatCommandIds.search,
-                ChatKeys.chatLayout,
+      builder: (context, _) {
+        _ensureRows();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            // The toggle lives in the window's header on Windows (see
+            // window_header/), which is where this row would have been.
+            if (!WindowControls.drawsHeader) _buildTopBar(),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                8,
+                AppMetrics.contentInset,
+                8,
+                6,
               ),
-              onTap: search,
+              // A new chat picks its folder over its input (see
+              // NewChatFolderBar): a folder first only without any.
+              child: _NewAgentButton(
+                onTap: switch (_workspace.sidebarHost) {
+                  final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
+                    () => widget.onOpenFolderOn?.call(host),
+                  null when _workspace.sidebarProjectsHere.isEmpty =>
+                    _workspace.defaultTaskDirectory != null
+                        ? () => _create(_workspace.openDefaultTaskProject())
+                        : widget.onOpenFolder ?? () {},
+                  _ => _create,
+                },
+              ),
             ),
-          if (widget.onCustomize case final customize?)
-            _NavRow(
-              icon: Codicons.plug,
-              label: context.l10n.sidebarCustomize,
-              selected: widget.customizing,
-              onTap: customize,
-            ),
-          if (widget.onStash case final stash?)
-            switch (widget.stashes) {
-              final stashes? => ListenableBuilder(
-                listenable: stashes.changes,
-                builder: (context, _) => _NavRow(
+            if (switch (_workspace.sidebarHost) {
+                  final host? when widget.onOpenFolderOn != null =>
+                    () => widget.onOpenFolderOn!(host),
+                  null => widget.onOpenFolder,
+                  _ => null,
+                }
+                case final open?)
+              _NavRow(
+                icon: Codicons.folderOpened,
+                label: context.l10n.sidebarOpenProject,
+                onTap: open,
+              ),
+            if (_workspace.defaultTaskDirectory != null ||
+                _workspace.sidebarHost != null)
+              _NavRow(
+                icon: Codicons.home,
+                label: context.l10n.defaultTasksTitle,
+                onTap: _createDefaultTask,
+              ),
+            if (widget.onSearch case final search?)
+              _NavRow(
+                icon: Codicons.search,
+                label: context.l10n.sidebarSearch,
+                hover: ChatKeys.titleWithKey(
+                  context.l10n.cmdChatSearch,
+                  ChatCommandIds.search,
+                  ChatKeys.chatLayout,
+                ),
+                onTap: search,
+              ),
+            if (widget.onCustomize case final customize?)
+              _NavRow(
+                icon: Codicons.plug,
+                label: context.l10n.sidebarCustomize,
+                selected: widget.customizing,
+                onTap: customize,
+              ),
+            if (widget.onStash case final stash?)
+              switch (widget.stashes) {
+                final stashes? => ListenableBuilder(
+                  listenable: stashes.changes,
+                  builder: (context, _) => _NavRow(
+                    icon: Codicons.note,
+                    label: context.l10n.stashTitle,
+                    selected: widget.stashing,
+                    badge: stashes.news(),
+                    badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
+                    onTap: stash,
+                  ),
+                ),
+                null => _NavRow(
                   icon: Codicons.note,
                   label: context.l10n.stashTitle,
                   selected: widget.stashing,
-                  badge: stashes.news(),
-                  badgeHover: context.l10n.stashNewsSidebar(stashes.news()),
                   onTap: stash,
                 ),
+              },
+            if (widget.onScheduledTasks case final scheduled?)
+              _NavRow(
+                icon: Codicons.clock,
+                label: context.l10n.scheduledTitle,
+                selected: widget.scheduling,
+                onTap: scheduled,
               ),
-              null => _NavRow(
-                icon: Codicons.note,
-                label: context.l10n.stashTitle,
-                selected: widget.stashing,
-                onTap: stash,
-              ),
-            },
-          if (widget.onScheduledTasks case final scheduled?)
-            _NavRow(
-              icon: Codicons.clock,
-              label: context.l10n.scheduledTitle,
-              selected: widget.scheduling,
-              onTap: scheduled,
-            ),
-          if (widget.onSearch != null ||
-              widget.onCustomize != null ||
-              widget.onStash != null ||
-              widget.onScheduledTasks != null)
-            const SizedBox(height: 4),
-          _buildGroupingBar(),
-          Expanded(child: _buildList()),
-          _buildFooter(),
-        ],
-      ),
+            if (widget.onSearch != null ||
+                widget.onCustomize != null ||
+                widget.onStash != null ||
+                widget.onScheduledTasks != null)
+              const SizedBox(height: 4),
+            _buildGroupingBar(),
+            Expanded(child: _buildList()),
+            _buildFooter(),
+          ],
+        );
+      },
     );
   }
 
@@ -1225,14 +1230,18 @@ class _SidebarState extends State<Sidebar>
         child: _buildSpeedHeading(),
       );
     }
+    final collapseAll = _buildCollapseAll();
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 6, 6, 2),
-      child: Row(
+      child: GiveWayRow(
         children: [
-          Expanded(
-            child: _workspace.sshHosts.isEmpty
+          GiveWay.fill(
+            minWidth: 44,
+            _workspace.sshHosts.isEmpty
                 ? Text(
                     context.l10n.sidebarAgents,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: AppColors.textFaint,
                       fontSize: 11.5,
@@ -1244,78 +1253,100 @@ class _SidebarState extends State<Sidebar>
                     child: _buildHostSwitcher(),
                   ),
           ),
-          ?_buildCollapseAll(),
-          SidebarMenu(
-            // `Recent activity` and its check whole.
-            width: 168,
-            placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
-            items: () => [
-              for (final grouping in SidebarGrouping.values)
-                SidebarMenuItem(
-                  grouping.localizedLabel(context.l10n),
-                  icon: grouping.icon,
-                  checked: grouping == _grouping,
-                  onSelected: () => _workspace.sidebarGrouping = grouping.name,
-                ),
-              // How the projects are ordered: only while they are the groups.
-              if (_grouping == SidebarGrouping.project) ...[
-                const SidebarMenuItem.divider(),
-                for (final (sort, label, icon) in [
-                  (
-                    ProjectSort.recent,
-                    context.l10n.sidebarProjectSortRecent,
-                    Icons.update_rounded,
-                  ),
-                  (
-                    ProjectSort.manual,
-                    context.l10n.sidebarProjectSortManual,
-                    Icons.drag_indicator_rounded,
-                  ),
-                ])
-                  SidebarMenuItem(
-                    label,
-                    icon: icon,
-                    checked: sort == _workspace.projectSort,
-                    onSelected: () => _workspace.projectSort = sort,
-                  ),
-              ],
-            ],
-            builder: (context, menu) => HoverBuilder(
-              cursor: SystemMouseCursors.click,
-              builder: (context, hovered) => GestureDetector(
-                onTap: menu.open,
-                child: Container(
-                  height: 20,
-                  padding: const EdgeInsets.only(left: 6, right: 2),
-                  decoration: BoxDecoration(
-                    color: hovered || menu.isOpen
-                        ? AppColors.hover
-                        : Colors.transparent,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        _grouping.localizedBy(context.l10n),
-                        style: TextStyle(
-                          color: AppColors.textMuted,
-                          fontSize: 11.5,
-                        ),
-                      ),
-                      Icon(
-                        Icons.keyboard_arrow_down_rounded,
-                        size: 14,
-                        color: AppColors.textFaint,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+          GiveWay(
+            SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
             ),
+          ),
+          GiveWay(collapseAll ?? const SizedBox.shrink()),
+          GiveWay(
+            _buildGroupingMenu(compact: false),
+            priority: 0,
+            compact: _buildGroupingMenu(compact: true),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildGroupingMenu({required bool compact}) {
+    final label = _grouping.localizedBy(context.l10n);
+    return SidebarMenu(
+      // `Recent activity` and its check whole.
+      width: 168,
+      placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+      items: () => [
+        for (final grouping in SidebarGrouping.values)
+          SidebarMenuItem(
+            grouping.localizedLabel(context.l10n),
+            icon: grouping.icon,
+            checked: grouping == _grouping,
+            onSelected: () => _workspace.sidebarGrouping = grouping.name,
+          ),
+        // How the projects are ordered: only while they are the groups.
+        if (_grouping == SidebarGrouping.project) ...[
+          const SidebarMenuItem.divider(),
+          for (final (sort, label, icon) in [
+            (
+              ProjectSort.recent,
+              context.l10n.sidebarProjectSortRecent,
+              Icons.update_rounded,
+            ),
+            (
+              ProjectSort.manual,
+              context.l10n.sidebarProjectSortManual,
+              Icons.drag_indicator_rounded,
+            ),
+          ])
+            SidebarMenuItem(
+              label,
+              icon: icon,
+              checked: sort == _workspace.projectSort,
+              onSelected: () => _workspace.projectSort = sort,
+            ),
+        ],
+      ],
+      builder: (context, menu) {
+        final trigger = HoverBuilder(
+          cursor: SystemMouseCursors.click,
+          builder: (context, hovered) => GestureDetector(
+            onTap: menu.open,
+            child: Container(
+              height: 20,
+              padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+              decoration: BoxDecoration(
+                color: hovered || menu.isOpen
+                    ? AppColors.hover
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (compact)
+                    Icon(_grouping.icon, size: 13, color: AppColors.textMuted)
+                  else
+                    Text(
+                      label,
+                      style: TextStyle(
+                        color: AppColors.textMuted,
+                        fontSize: 11.5,
+                      ),
+                    ),
+                  Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 14,
+                    color: AppColors.textFaint,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        return compact ? IdeHover(message: label, child: trigger) : trigger;
+      },
     );
   }
 
@@ -1341,7 +1372,7 @@ class _SidebarState extends State<Sidebar>
     return Padding(
       padding: const EdgeInsets.only(right: 2),
       child: SidebarIconButton(
-        icon: expand ? Codicons.expandAll : Codicons.collapseAll,
+        icon: expand ? SvgIcons.expandAll : SvgIcons.collapseAll,
         tooltip: expand ? l10n.sidebarExpandAll : l10n.sidebarCollapseAll,
         size: 20,
         onTap: () => _workspace.setCollapsed(groups, !expand),
@@ -1685,7 +1716,7 @@ class _SidebarState extends State<Sidebar>
   final Map<Object, BuildContext> _slots = {};
   static const _listSlot = #list;
 
-  Widget _buildList() {
+  void _ensureRows() {
     final switched = !identical(_listedCurrent, _current);
     if (switched) _rowsDirty = true;
     if (_rowsDirty) {
@@ -1789,6 +1820,9 @@ class _SidebarState extends State<Sidebar>
       }
       _rowsDirty = false;
     }
+  }
+
+  Widget _buildList() {
     final rows = _listRows;
     final projects = _listProjects;
     if (rows.isEmpty && _speedQuery.isEmpty) {
@@ -2040,8 +2074,11 @@ class _SidebarState extends State<Sidebar>
       onDeleteAll: (threads) => unawaited(_confirmDelete(threads)),
       dragThreads: () => _targetsFor(thread),
       drag: widget.drag,
-      // Archived ones are under a heading naming their folder.
-      showProject: group.project == null && group.archivedOf == null,
+      // Archived ones are under a heading naming their folder. Cross-project
+      // sub-conversations keep their project label beside the title.
+      showProject:
+          (group.project == null && group.archivedOf == null) ||
+          (aside && _workspace.parentOf(thread)?.project != thread.project),
       showTime: SidebarTimes.shown.value,
       projectIcon: switch (_workspace.iconOf(thread.project)) {
         null when _workspace.workspaceOf(thread.project) != null => Icon(
@@ -2346,6 +2383,7 @@ class _SidebarState extends State<Sidebar>
         (thread) =>
             _threadIndices.containsKey(thread) &&
             !thread.archived &&
+            _workspace.parentOf(thread) == null &&
             (group.pinned || group.project == thread.project),
       );
 
@@ -2375,7 +2413,9 @@ class _SidebarState extends State<Sidebar>
     if (index == null) return null;
     final row = _listRows[index];
     final group = row.group;
-    if (!_takes(group, threads) || row.kind == _ListRowKind.more) return null;
+    if (!_takes(group, threads) || row.kind == _ListRowKind.more || row.aside) {
+      return null;
+    }
     final thread = row.thread;
     if (thread == null) return _Spot(group);
     if (threads.contains(thread)) return null;
@@ -3798,7 +3838,7 @@ class _ThreadRow extends StatelessWidget {
     );
     // Dragged out onto the conversations, it shows beside them.
     return ChatDragSource(
-      drag: renaming || onDetach != null ? null : drag,
+      drag: renaming ? null : drag,
       thread: thread,
       threads: dragThreads,
       child: Semantics(selected: selected, child: row),

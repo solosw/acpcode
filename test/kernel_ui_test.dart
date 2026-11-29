@@ -243,28 +243,98 @@ void main() {
       ),
     );
     session
-      ..send(const ComposerMessage(text: 'then the tests'))
+      ..send(const ComposerMessage(text: 'then the tests\nline two'))
       ..send(const ComposerMessage(text: 'and lint'))
       ..send(const ComposerMessage(text: 'and docs'));
     await tester.pump(const Duration(milliseconds: 100));
     final panel = find.byType(QueuePanel);
     expect(panel, findsOneWidget);
-    // Over the composer only: not in the conversation.
-    expect(find.textContaining('then the tests'), findsOneWidget);
+    // Over the composer only: collapsed single line initially.
     expect(
-      find.descendant(of: panel, matching: find.text('then the tests')),
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
       findsOneWidget,
     );
 
-    // Taken back, into the composer.
-    await tester.tap(find.text('then the tests'));
+    // Tapping the text previews the full multiline message in place without
+    // cancelling or removing it from the queue (#1172).
+    await tester.tap(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
+    );
+    await tester.pump();
+    expect(cli.requests('cancel_async_message'), isEmpty);
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests\nline two'),
+      ),
+      findsOneWidget,
+    );
+    expect(session.queued, hasLength(3));
+
+    // Tapping again collapses the preview.
+    await tester.tap(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests\nline two'),
+      ),
+    );
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: panel,
+        matching: find.text('then the tests line two'),
+      ),
+      findsOneWidget,
+    );
+
+    // Only the pencil icon takes it back into the composer for editing.
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.edit)).first,
+    );
     await tester.pump(const Duration(milliseconds: 100));
     expect(cli.requests('cancel_async_message'), hasLength(1));
     final composer = tester.widget<MarkdownEditor>(
       find.byType(MarkdownEditor).last,
     );
-    expect(composer.controller.text, 'then the tests');
-    expect(composer.controller.selection.baseOffset, 14);
+    expect(composer.controller.text, 'then the tests\nline two');
+    expect(composer.controller.selection.baseOffset, 23);
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['and lint', 'and docs'],
+    );
+
+    session.send(const ComposerMessage(text: 'from mobile'));
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['and lint', 'and docs', 'from mobile'],
+    );
+
+    // The desktop composer still resends into the original slot.
+    composer.controller.replace(
+      0,
+      composer.controller.length,
+      'then the unit tests',
+    );
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(
+      [for (final (_, item) in session.queued) item.text],
+      ['then the unit tests', 'and lint', 'and docs', 'from mobile'],
+    );
+    expect(await session.cancelQueued(session.queued.last.$1), isTrue);
+    await tester.pump(const Duration(milliseconds: 100));
+
+    await tester.tap(
+      find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).first,
+    );
+    await tester.pump(const Duration(milliseconds: 100));
     expect(
       [for (final (_, item) in session.queued) item.text],
       ['and lint', 'and docs'],
