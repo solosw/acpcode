@@ -3,6 +3,7 @@ import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/transcript.dart';
+import 'package:baocode/swarm/swarm_model.dart';
 
 /// A turn as a kernel reports it: a thought and a reply streamed in parts,
 /// a question asked and answered, a file changed.
@@ -76,6 +77,13 @@ void main() {
         'ended:15',
       ].join('\n'),
     );
+  });
+
+  test('keeps the latest swarm snapshot from kernel events', () {
+    const swarm = SwarmSnapshot(swarmId: 'swarm-1', title: 'Research');
+    final transcript = Transcript()..apply(const SwarmReported(1, swarm));
+    expect(transcript.swarm, same(swarm));
+    expect(transcript.apply(const SwarmReported(1, swarm)), isFalse);
   });
 
   test('applying events again changes nothing', () {

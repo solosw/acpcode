@@ -31,6 +31,7 @@ import '../transcript.dart';
 import '../queued_messages.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
+import '../../swarm/swarm_model.dart';
 import 'claude_elicitation.dart';
 import 'claude_goal.dart';
 import 'claude_numbers.dart';
@@ -2131,6 +2132,15 @@ class ClaudeCodeKernel
           commands: _commandsFrom(message['commands']),
         );
         emitInfoChanged();
+      case 'system' when message['subtype'] == 'swarm_update':
+        if (message['swarm'] case final Map<Object?, Object?> raw) {
+          emit(
+            SwarmReported(
+              nextSeq,
+              SwarmSnapshot.fromJson(raw.cast<String, Object?>()),
+            ),
+          );
+        }
       case 'system' when message['subtype'] == 'context_usage':
         if (message['usage'] case final Map<Object?, Object?> usage) {
           _applyContextUsage(

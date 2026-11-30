@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import '../chat/chat_models.dart';
 import 'kernel_event.dart';
 import 'kernel_types.dart';
+import '../swarm/swarm_model.dart';
 
 /// Local copy of a kernel's conversation, changed only by applying its
 /// events. Idempotent: an event at or below [lastSeq] is ignored, items are
@@ -96,6 +97,7 @@ class Transcript {
   UsageStats? stats;
   List<KernelTask> tasks = const [];
   List<TodoEntry> todos = const [];
+  SwarmSnapshot? swarm;
 
   /// The session's goal, if it has one (or just met one).
   KernelGoal? goal;
@@ -236,6 +238,8 @@ class Transcript {
         goal = reported;
       case StatsReported(stats: final reported):
         stats = reported;
+      case SwarmReported(swarm: final reported):
+        swarm = reported;
       // The session's, not the conversation's (see ChatSession.takeRenamed).
       case KernelInfoChanged() || SessionRenamed():
         return false;

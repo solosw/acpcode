@@ -333,6 +333,44 @@ void main() {
     expect(commands.singleWhere((item) => item['name'] == 'custom-command')['argumentHint'], 'topic');
   });
 
+  test('local Swarm snapshots are forwarded as transport system updates', () async {
+    final brain = Directory('${home.path}/brain')..createSync();
+    final runtime = FakeRuntime(() => FakeAgent(agentSaying('Done.')));
+    final transport = await AgyTransport.start(
+      ClaudeLaunch(cwd: cwd),
+      runtime: runtime,
+      brainDir: brain.path,
+    );
+    addTearDown(transport.close);
+    final kernel = Kernel(transport);
+    await kernel.send('start a swarm');
+
+    final swarmDir = Directory(
+      '${brain.path}/agy-1/.system_generated/swarm',
+    )..createSync(recursive: true);
+    await File('${swarmDir.path}/members.json').writeAsString(
+      jsonEncode({
+        'title': 'Code review',
+        'members': {
+          'coordinator': {
+            'conversation_id': 'agy-1',
+            'role': 'coordinator',
+            'phase': 'RUNNING',
+          },
+        },
+      }),
+    );
+
+    for (var i = 0; i < 250; i++) {
+      if (kernel.seen.any((m) => m['subtype'] == 'swarm_update')) break;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    final update = kernel.seen.firstWhere(
+      (m) => m['subtype'] == 'swarm_update',
+    );
+    expect((update['swarm'] as Map)['title'], 'Code review');
+  });
+
   test(
     'native Plan mode presents its artifact and blocks workspace edits',
     () async {

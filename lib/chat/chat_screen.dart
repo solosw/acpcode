@@ -36,6 +36,7 @@ import 'chat_keys.dart';
 import 'chat_models.dart';
 import 'chat_session.dart';
 import 'session_links.dart';
+import '../swarm/swarm_model.dart';
 import 'open_editor.dart';
 import 'resume_after_reset.dart';
 import 'chat_width.dart';
@@ -870,7 +871,13 @@ class _ChatScreenState extends State<ChatScreen>
   Widget? _buildActivityStrip([List<HandedConversation> handed = const []]) {
     final tasks = _session.tasks ?? const [];
     final changes = _session.fileChanges;
-    if (!ActivityStrip.hasContent(tasks, changes, handed: handed)) return null;
+    final hasActivity = ActivityStrip.hasContent(
+      tasks,
+      changes,
+      handed: handed,
+    );
+    final swarm = _session.swarm;
+    if (!hasActivity && swarm == null) return null;
     final links = widget.fileLinks;
     final open = links == null
         ? widget.onOpenChange
@@ -882,43 +889,117 @@ class _ChatScreenState extends State<ChatScreen>
               original: original,
             ),
           );
-    return ActivityStrip(
-      tasks: tasks,
-      changes: changes,
-      handed: handed,
-      onOpenHanded: switch (SessionLinks.of(context)) {
-        final links? => (conversation) => links.open(conversation.id),
-        null => null,
-      },
-      root: _session.root ?? '.',
-      paths: _session.paths,
-      onKeep: _session.keepAllChanges,
-      onUndo: _session.undoAllChanges,
-      onKeepFiles: _session.keepChanges,
-      onUndoFiles: _session.undoChanges,
-      onOpenFile: open == null
-          ? null
-          : (change) => open(change, _session.originalOf(change)),
-      fileActions: _fileActions,
-      onStopTask: _session.stopTask,
-      canOpenTask: (task) => task.kind == KernelTaskKind.command
-          ? widget.onOpenTerminalTask != null
-          : _session.agentOf(task) != null,
-      onOpenTask: (task) {
-        if (task.kind == KernelTaskKind.command) {
-          widget.onOpenTerminalTask?.call(task);
-        } else if (_session.agentOf(task) case (:final agent, :final path)) {
-          // One a subagent started opens where it is, within that one's.
-          _openAgent(agent, path: path);
-        }
-      },
-      // A subagent's last step, as its card has it.
-      detailOf: (task) => switch (_session.agentOf(task)) {
-        (:final agent, path: _) => AgentStep.latest(agent, l10n: context.l10n),
-        null => null,
-      },
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (hasActivity)
+          ActivityStrip(
+            tasks: tasks,
+            changes: changes,
+            handed: handed,
+            onOpenHanded: switch (SessionLinks.of(context)) {
+              final links? => (conversation) => links.open(conversation.id),
+              null => null,
+            },
+            root: _session.root ?? '.',
+            paths: _session.paths,
+            onKeep: _session.keepAllChanges,
+            onUndo: _session.undoAllChanges,
+            onKeepFiles: _session.keepChanges,
+            onUndoFiles: _session.undoChanges,
+            onOpenFile: open == null
+                ? null
+                : (change) => open(change, _session.originalOf(change)),
+            fileActions: _fileActions,
+            onStopTask: _session.stopTask,
+            canOpenTask: (task) => task.kind == KernelTaskKind.command
+                ? widget.onOpenTerminalTask != null
+                : _session.agentOf(task) != null,
+            onOpenTask: (task) {
+              if (task.kind == KernelTaskKind.command) {
+                widget.onOpenTerminalTask?.call(task);
+              } else if (_session.agentOf(task) case (
+                :final agent,
+                :final path,
+              )) {
+                // One a subagent started opens where it is, within that one's.
+                _openAgent(agent, path: path);
+              }
+            },
+            // A subagent's last step, as its card has it.
+            detailOf: (task) => switch (_session.agentOf(task)) {
+              (:final agent, path: _) => AgentStep.latest(
+                agent,
+                l10n: context.l10n,
+              ),
+              null => null,
+            },
+          ),
+        if (swarm case final swarm?) _buildSwarmSummary(swarm),
+      ],
     );
   }
+
+  Widget _buildSwarmSummary(SwarmSnapshot swarm) => Padding(
+    padding: const EdgeInsets.only(top: 6),
+    child: Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: () => showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: Text(swarm.title),
+            content: SizedBox(
+              width: 420,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final member in swarm.members)
+                    ListTile(
+                      dense: true,
+                      title: Text(member.name),
+                      subtitle: Text(
+                        [
+                          member.role.name,
+                          member.status.name,
+                          ?member.currentActivity,
+                          ?member.failure,
+                        ].join(' · '),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                Icons.groups_outlined,
+                size: 16,
+                color: Theme.of(context).colorScheme.primary,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  swarm.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              Text(
+                '${swarm.activeCount} active · ${swarm.members.length} members',
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
 
   /// The kernel's commands as suggestions, kept while its list is the same.
   List<Suggestion> _commandSuggestions() {

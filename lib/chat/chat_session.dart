@@ -12,6 +12,7 @@ import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../kernel/prompt_suggestions.dart';
 import '../kernel/transcript.dart';
+import '../swarm/swarm_model.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import 'chat_feed.dart';
@@ -198,6 +199,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   late AgentKernel _kernel;
   StreamSubscription<KernelEvent>? _subscription;
   late Transcript _transcript;
+
+  SwarmSnapshot? get swarm => _transcript.swarm;
 
   /// Changes reported at or below this sequence were kept.
   int _keptSeq = -1;

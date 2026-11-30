@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import '../chat/chat_models.dart';
 import 'kernel_types.dart';
+import '../swarm/swarm_model.dart';
 
 /// What a kernel reports, translated from its own protocol by its adapter.
 ///
@@ -242,6 +243,12 @@ final class StatsReported extends KernelEvent {
   const StatsReported(super.seq, this.stats);
 
   final UsageStats stats;
+}
+
+final class SwarmReported extends KernelEvent {
+  const SwarmReported(super.seq, this.swarm);
+
+  final SwarmSnapshot swarm;
 }
 
 /// Something about the kernel itself changed: its health, the options it

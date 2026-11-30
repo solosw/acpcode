@@ -19,6 +19,7 @@ import 'agy_runtime.dart';
 import 'agy_runtime_io.dart' show LocalAgyRuntime;
 import 'agy_search_log.dart';
 import 'handoff.dart';
+import '../../swarm/swarm_watcher.dart';
 
 /// A session on Google's Antigravity CLI (`agy acp`), spoken to as Claude
 /// Code is: what agy does turned into what the CLI prints (stream-json),
@@ -858,6 +859,8 @@ class AgyTransport implements ClaudeCodeTransport {
   bool _open = false;
 
   final List<McpEndpoint> _endpoints = [];
+  SwarmWatcher? _swarmWatcher;
+  DateTime? _agyProcessStartedAt;
 
   /// agy's session, on an agy started (or resumed) for it.
   Future<String> _session() {
@@ -869,7 +872,9 @@ class AgyTransport implements ClaudeCodeTransport {
 
   Future<String> _startSession() async {
     _dropConnection();
+    final processStartedAt = DateTime.now();
     final transport = await _runtime.start(launch.cwd);
+    _agyProcessStartedAt = processStartedAt;
     if (_closed || _turn?.cancelled == true) {
       transport.close();
       throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
@@ -938,6 +943,7 @@ class AgyTransport implements ClaudeCodeTransport {
       if (session == _agySession) await _handleUpdate(update);
     }
     _open = true;
+    _watchSwarm();
     await _applyOption('model', _model);
     await _applyOption('thought_level', _effort);
     return _agySession!;
@@ -1109,6 +1115,28 @@ class AgyTransport implements ClaudeCodeTransport {
           .firstOrNull;
       call?.mcpResult = result.cast();
     }
+  }
+
+  void _watchSwarm() {
+    final brain = _brainDir;
+    final session = _agySession;
+    if (brain == null || session == null) return;
+    if (_swarmWatcher?.swarmId == session) {
+      _swarmWatcher!.updateActiveSince(_agyProcessStartedAt ?? DateTime.now());
+      _swarmWatcher!.checkNow();
+      return;
+    }
+    _swarmWatcher?.dispose();
+    _swarmWatcher = SwarmWatcher(
+      brainDir: brain,
+      swarmId: session,
+      activeSince: _agyProcessStartedAt ?? DateTime.now(),
+      onSnapshot: (snapshot) => _emit({
+        'type': 'system',
+        'subtype': 'swarm_update',
+        'swarm': snapshot.toJson(),
+      }),
+    )..startAsync();
   }
 
   /// Ends agy's process: the session stays agy's, resumed on the next.
@@ -2134,6 +2162,8 @@ class AgyTransport implements ClaudeCodeTransport {
     }
     _idleTimer?.cancel();
     _interrupt();
+    _swarmWatcher?.dispose();
+    _swarmWatcher = null;
     _dropConnection();
     _kernel.failAll('Antigravity stopped');
     for (final endpoint in _endpoints) {
