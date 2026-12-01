@@ -21,6 +21,7 @@ class _Upstream {
   final seen =
       <({Uri url, Map<String, dynamic> body, Map<String, String> headers})>[];
   Future<void> Function(HttpRequest, Map<String, dynamic>)? reply;
+  Future<void> Function(HttpRequest)? rawReply;
   String get base => 'http://127.0.0.1:${server.port}/v1';
 
   static Future<_Upstream> start() async {
@@ -29,6 +30,9 @@ class _Upstream {
     );
     upstream.server.listen((request) async {
       try {
+        if (upstream.rawReply case final reply?) {
+          return await reply(request);
+        }
         final body = jsonDecode(
           await utf8.decodeStream(request),
         ) as Map<String, dynamic>;
@@ -190,6 +194,158 @@ void main() {
     providers.dispose();
     ledger.dispose();
   });
+
+  test(
+    'forwards image and embedding JSON without rewriting its bytes',
+    () async {
+      final base = Uri.parse(upstream.base);
+      await providers.save(
+        provider.copyWith(
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: base
+              .replace(path: '/relay/v4', query: 'tenant=project')
+              .toString(),
+          endpointUrl: () => base.replace(path: '/chat-only').toString(),
+          models: const [
+            ProviderModel(id: 'gpt-image-2'),
+            ProviderModel(id: 'embed'),
+          ],
+        ),
+      );
+      final seen = <({Uri uri, String payload, String? key})>[];
+      upstream.rawReply = (request) async {
+        seen.add((
+          uri: request.uri,
+          payload: await utf8.decodeStream(request),
+          key: request.headers.value('authorization'),
+        ));
+        request.response.statusCode = 422;
+        request.response.headers.contentType = ContentType.json;
+        request.response.write('{ "native_error": true }');
+        await request.response.close();
+      };
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => client.close(force: true));
+      for (final (path, model, field) in [
+        ('images/generations', 'gpt-image-2', 'prompt'),
+        ('embeddings', 'embed', 'input'),
+      ]) {
+        final payload = '{  "model" : "$model", "$field": "hello" }\n';
+        final request = await client.postUrl(
+          Uri.parse('${gateway.baseUrl}/v1/$path?format=raw'),
+        );
+        request.headers
+          ..set('authorization', 'Bearer baocode')
+          ..contentType = ContentType.json;
+        request.write(payload);
+        final answer = await request.close();
+        expect(answer.statusCode, 422);
+        expect(await utf8.decodeStream(answer), '{ "native_error": true }');
+        expect(
+          seen.last.uri.toString(),
+          '/relay/v4/$path?tenant=project&format=raw',
+        );
+        expect(seen.last.payload, payload);
+        expect(seen.last.key, 'Bearer upstream-secret');
+      }
+      expect(seen, hasLength(2));
+    },
+  );
+
+  test(
+    'uses a model endpoint and streams a multipart upload unchanged',
+    () async {
+      final endpoint = Uri.parse(upstream.base).replace(path: '/native/edit');
+      await providers.save(
+        provider.copyWith(
+          auth: ProviderAuth.apiKey,
+          headers: const {'X-Upstream-Route': '{{ANTHROPIC_MODEL}}'},
+          models: [
+            ProviderModel(id: 'image', endpointUrl: endpoint.toString()),
+          ],
+        ),
+      );
+      const contentType = 'multipart/form-data; boundary=edit';
+      final payload = [
+        ...ascii.encode(
+          '--edit\r\nContent-Disposition: form-data; name="image"\r\n\r\n',
+        ),
+        0,
+        128,
+        255,
+        ...ascii.encode('\r\n--edit--\r\n'),
+      ];
+      final received =
+          Completer<
+            ({
+              String method,
+              Uri uri,
+              List<int> body,
+              Map<String, String> headers,
+            })
+          >();
+      upstream.rawReply = (request) async {
+        final body = await request.expand((chunk) => chunk).toList();
+        final headers = <String, String>{};
+        request.headers.forEach(
+          (key, values) => headers[key] = values.join(','),
+        );
+        received.complete((
+          method: request.method,
+          uri: request.uri,
+          body: body,
+          headers: headers,
+        ));
+        request.response.headers.contentType = ContentType.binary;
+        request.response.add([0, 255, 128]);
+        await request.response.close();
+      };
+      final client = HttpClient()..findProxy = (_) => 'DIRECT';
+      addTearDown(() => client.close(force: true));
+      final request = await client.postUrl(
+        Uri.parse('${gateway.baseUrl}/v1/images/edits?format=raw'),
+      );
+      request.headers
+        ..set('authorization', 'Bearer baocode')
+        ..set('x-baocode-model', '@a/image')
+        ..set('content-type', contentType)
+        ..set('cookie', 'local=secret');
+      request.add(payload);
+      final answer = await request.close();
+      expect(answer.statusCode, 200);
+      expect(await answer.expand((chunk) => chunk).toList(), [0, 255, 128]);
+      final seen = await received.future;
+      expect(seen.uri.toString(), '/native/edit?format=raw');
+      expect(seen.method, 'POST');
+      expect(seen.body, payload);
+      expect(seen.headers['content-type'], contentType);
+      expect(seen.headers['x-api-key'], 'upstream-secret');
+      expect(seen.headers['x-upstream-route'], 'image');
+      expect(
+        seen.headers,
+        isNot(containsPair('authorization', 'Bearer baocode')),
+      );
+      expect(seen.headers, isNot(contains('cookie')));
+      expect(seen.headers, isNot(contains('x-baocode-model')));
+    },
+  );
+
+  test(
+    'forwards bodyless requests to a custom path with the route header',
+    () async {
+      upstream.rawReply = (request) async {
+        request.response.write('${request.method} ${request.uri}');
+        await request.response.close();
+      };
+      final answer = await _ask(
+        gateway,
+        '/v1/jobs/example?view=full',
+        headers: {'x-baocode-model': '@a/one'},
+      );
+      expect(answer.status, 200);
+      expect(answer.text, 'GET /v1/jobs/example?view=full');
+    },
+  );
 
   for (final entry in [
     ('anthropic', ProviderProtocol.anthropic),
@@ -951,7 +1107,10 @@ void main() {
           body: _body('anthropic'),
         );
         expect(redirected.status, 502);
-        expect(redirected.text, contains('The upstream redirected the request.'));
+        expect(
+          redirected.text,
+          contains('The upstream redirected the request.'),
+        );
         expect(upstream.seen.length, count + 1);
       }
     },

@@ -17,12 +17,17 @@ Send `Authorization: Bearer baocode`, or `x-api-key: baocode` for an Anthropic c
 | `POST /v1/responses` | OpenAI Responses |
 | `POST /v1/messages` | Anthropic Messages |
 | `POST /v1/messages/count_tokens` | Anthropic token counting, estimated for other protocols |
+| Other API paths, such as `/v1/images/generations` and `/v1/embeddings` | Upstream’s native HTTP API |
 
 For an OpenAI client, set its base URL to `http://127.0.0.1:8317/v1`. For an Anthropic client, set its base URL to `http://127.0.0.1:8317`. Clients must use the configured key even when the upstream itself needs no key.
 
 Use the exact model IDs returned by `/v1/models`: `@<upstream-id>/<model-name>`. This keeps models with the same name on different upstreams distinct. An unqualified model name also works when it identifies exactly one enabled model. Changes to upstreams, model enablement, upstream credentials and per-model protocol overrides apply to subsequent requests without restarting the gateway. Upstream credentials stay inside BaoCode.
 
-Requests using the upstream's own protocol pass through with their native options. Other combinations translate stateless conversations, including streamed text, function tools and results, reasoning and supported images. Cross-protocol requests for stateful Responses, built-in tools or structured output return an explicit error; use the upstream's native protocol for those features. The gateway exposes conversation APIs; models configured only for image generation remain listed with their kind but cannot be called through these conversation endpoints.
+Requests using the upstream's own protocol pass through with their native options. Other combinations translate stateless conversations, including streamed text, function tools and results, reasoning and supported images. Cross-protocol requests for stateful Responses, built-in tools or structured output return an explicit error; use the upstream's native protocol for those features. Models configured for the Images API are listed with their kind and use the upstream’s image endpoints.
+
+Other API paths forward the HTTP method, query and body to the configured upstream without protocol conversion. For JSON, a unique upstream model name in the `model` field selects the route. To select a specific upstream, send `X-BaoCode-Model: @<upstream-id>/<model-name>` and keep the upstream’s native model identifier in the body. Use that header for multipart uploads, binary bodies and requests without a body. The gateway consumes the routing header locally and uses the upstream’s configured credentials and headers.
+
+An explicit per-model endpoint URL takes precedence. Otherwise, the gateway appends the incoming path to the upstream base URL. When the base already contains an API version, the gateway omits the incoming leading version segment. A base ending in `/relay/v4` sends `/v1/embeddings` to `/relay/v4/embeddings`. The upstream-wide conversation endpoint override applies to conversation requests. Responses stream through with upstream status codes and bodies. Upstream redirects return a gateway error. This route is available for HTTP upstreams with configured URLs and API key or unauthenticated access. Usage recording below applies to the conversation APIs.
 
 ## Usage and agent attribution
 

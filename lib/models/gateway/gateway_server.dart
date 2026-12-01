@@ -204,13 +204,32 @@ class GatewayServer {
         });
       }
       final countTokens = path == '/v1/messages/count_tokens';
-      protocol = switch (path) {
+      final conversation = switch (path) {
         '/v1/chat/completions' => GatewayProtocol.openaiChat,
         '/v1/responses' => GatewayProtocol.openaiResponses,
         '/v1/messages' ||
         '/v1/messages/count_tokens' => GatewayProtocol.anthropic,
-        _ => throw const _Failure(404, 'No such gateway endpoint'),
+        _ => null,
       };
+      if (conversation == null) {
+        if (path == '/v1/models') {
+          throw const _Failure(404, 'No such gateway endpoint');
+        }
+        final answer = await _passthrough(request, call);
+        if (call.cancelled) return;
+        if (const {301, 302, 303, 307, 308}.contains(answer.statusCode)) {
+          await call.read(answer).drain<void>();
+          throw const _Failure(
+            502,
+            'The upstream redirected the request. Configure its final endpoint URL.',
+          );
+        }
+        status = answer.statusCode;
+        started = true;
+        await _relay(answer, request.response, call, passthrough: true);
+        return;
+      }
+      protocol = conversation;
       if (request.method != 'POST') {
         throw const _Failure(405, 'Use POST for this endpoint');
       }
@@ -316,14 +335,8 @@ class GatewayServer {
           protocol == GatewayProtocol.anthropic ||
           countTokens ||
           answer.statusCode >= 300) {
-        _copyHeaders(answer, response);
-        response.bufferOutput = false;
         started = true;
-        await for (final chunk in call.read(answer)) {
-          response.add(chunk);
-          await response.flush();
-        }
-        await response.close();
+        await _relay(answer, response, call);
       } else if (body['stream'] == true) {
         response.headers
           ..contentType = ContentType('text', 'event-stream', charset: 'utf-8')
@@ -415,6 +428,113 @@ class GatewayServer {
       _openingClient = null;
       rethrow;
     }
+  }
+
+  Future<HttpClientResponse> _passthrough(
+    HttpRequest incoming,
+    _Call call,
+  ) async {
+    if (!const {
+      'GET',
+      'HEAD',
+      'POST',
+      'PUT',
+      'PATCH',
+      'DELETE',
+      'OPTIONS',
+    }.contains(incoming.method)) {
+      throw const _Failure(405, 'Unsupported gateway request method');
+    }
+    final route = incoming.headers.value('x-baocode-model');
+    List<int>? bytes;
+    late final String name;
+    if (route != null && route.isNotEmpty) {
+      name = route;
+    } else {
+      if (incoming.headers.contentType?.mimeType != 'application/json') {
+        throw const _Failure(400, 'Specify the model in X-BaoCode-Model');
+      }
+      bytes = await _readBytes(incoming);
+      final model = _decodeBody(bytes)['model'];
+      if (model is! String || model.isEmpty) {
+        throw const _Failure(400, 'A model is required');
+      }
+      name = model;
+    }
+    final found = _resolve(name);
+    final provider = found.provider.speakingFor(found.model.id);
+    if (provider.protocol.usesAccounts ||
+        provider.protocol == ProviderProtocol.agy) {
+      throw const _Failure(
+        400,
+        'This upstream does not expose a direct HTTP API',
+      );
+    }
+    // The upstream-wide endpoint is for conversations. A model can name
+    // its own full endpoint, otherwise the request path goes under the base.
+    final override = found.model.endpointUrl;
+    var url = UpstreamUrls.parse(override ?? provider.baseUrl);
+    if (url == null) {
+      throw const _Failure(400, 'The upstream has no valid endpoint');
+    }
+    if (override == null) {
+      final base = url.pathSegments.toList();
+      if (base.lastOrNull == '') base.removeLast();
+      final path = incoming.uri.pathSegments;
+      final version = RegExp(r'^v\d+[a-z0-9.]*$', caseSensitive: false);
+      url = url.replace(
+        pathSegments: [
+          ...base,
+          ...path.skip(
+            base.any(version.hasMatch) &&
+                    version.hasMatch(path.firstOrNull ?? '')
+                ? 1
+                : 0,
+          ),
+        ],
+      );
+    }
+    final query = [
+      url.query,
+      incoming.uri.query,
+    ].where((value) => value.isNotEmpty).join('&');
+    if (query.isNotEmpty) url = url.replace(query: query);
+    final key = await _providers.key(provider.id);
+    final client = await _upstream();
+    if (call.cancelled) throw const _ClientGone();
+    final request = await client.openUrl(incoming.method, url);
+    call.attach(request);
+    request.followRedirects = false;
+    for (final name in const [
+      'accept',
+      'accept-encoding',
+      'content-type',
+      'content-encoding',
+      'if-match',
+      'if-none-match',
+      'if-modified-since',
+      'if-unmodified-since',
+      'if-range',
+      'range',
+      'idempotency-key',
+    ]) {
+      if (incoming.headers[name] case final values?) {
+        request.headers.set(name, values);
+      }
+    }
+    upstreamHeaders(provider, key).forEach(request.headers.set);
+    customUpstreamHeaders(
+      provider,
+      session: incoming.headers.value(sessionHeaderName),
+      model: found.model.id,
+    ).forEach(request.headers.set);
+    request.contentLength = bytes?.length ?? incoming.contentLength;
+    if (bytes != null) {
+      request.add(bytes);
+    } else if (incoming.contentLength != 0) {
+      await request.addStream(incoming);
+    }
+    return request.close();
   }
 
   Future<HttpClientResponse> _direct(
@@ -588,7 +708,10 @@ class GatewayServer {
     return null;
   }
 
-  static Future<Map<String, dynamic>> _readBody(HttpRequest request) async {
+  static Future<Map<String, dynamic>> _readBody(HttpRequest request) async =>
+      _decodeBody(await _readBytes(request));
+
+  static Future<List<int>> _readBytes(HttpRequest request) async {
     final bytes = <int>[];
     await for (final chunk in request) {
       if (bytes.length + chunk.length > 16 * 1024 * 1024) {
@@ -596,6 +719,10 @@ class GatewayServer {
       }
       bytes.addAll(chunk);
     }
+    return bytes;
+  }
+
+  static Map<String, dynamic> _decodeBody(List<int> bytes) {
     final body = jsonDecode(utf8.decode(bytes));
     if (body is! Map<String, dynamic>) {
       throw const _Failure(400, 'The request must be a JSON object');
@@ -603,14 +730,37 @@ class GatewayServer {
     return body;
   }
 
-  static void _copyHeaders(HttpClientResponse source, HttpResponse target) {
+  static Future<void> _relay(
+    HttpClientResponse source,
+    HttpResponse target,
+    _Call call, {
+    bool passthrough = false,
+  }) async {
+    _copyHeaders(source, target, passthrough: passthrough);
+    target.bufferOutput = false;
+    await for (final chunk in call.read(source)) {
+      target.add(chunk);
+      await target.flush();
+    }
+    await target.close();
+  }
+
+  static void _copyHeaders(
+    HttpClientResponse source,
+    HttpResponse target, {
+    required bool passthrough,
+  }) {
     target.statusCode = source.statusCode;
-    const excluded = {
+    final encoded =
+        passthrough &&
+        source.compressionState !=
+            HttpClientResponseCompressionState.decompressed;
+    final excluded = {
       'connection',
       'keep-alive',
       'transfer-encoding',
-      'content-length',
-      'content-encoding',
+      if (!encoded) 'content-length',
+      if (!encoded) 'content-encoding',
       'proxy-authenticate',
       'proxy-authorization',
       'trailer',
