@@ -27,7 +27,10 @@ class _Review extends ChangeReview {
   List<FileChange> get changes => listed;
 
   @override
-  Future<void> begin({Iterable<String>? roots}) async {
+  Future<void> begin({
+    Iterable<String>? roots,
+    bool retrySnapshot = false,
+  }) async {
     this.roots = roots?.toList() ?? [];
   }
 
