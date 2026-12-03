@@ -132,15 +132,15 @@ class ModelProviders extends ChangeNotifier {
           );
 
   /// The provider and model [ref] (a [modelRef]) picks, if both are there;
-  /// the provider's main model when the one picked is gone, or is an image
-  /// model (not one to converse with).
+  /// the provider's main model when the one picked is gone or is not a
+  /// conversation model.
   (ModelProvider, ProviderModel)? resolve(String? ref) {
     final parsed = parseModelRef(ref);
     if (parsed == null) return null;
     final provider = this.provider(parsed.provider);
     if (provider == null) return null;
     ProviderModel? chat(String id) => switch (provider.model(id)) {
-      final model? when !model.kind.generatesImages => model,
+      final model? when model.kind == ModelKind.chat => model,
       _ => null,
     };
     final model =

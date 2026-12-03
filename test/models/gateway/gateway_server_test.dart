@@ -195,62 +195,63 @@ void main() {
     ledger.dispose();
   });
 
-  test(
-    'forwards image and embedding JSON without rewriting its bytes',
-    () async {
-      final base = Uri.parse(upstream.base);
-      await providers.save(
-        provider.copyWith(
-          protocol: ProviderProtocol.openaiChat,
-          baseUrl: base
-              .replace(path: '/relay/v4', query: 'tenant=project')
-              .toString(),
-          endpointUrl: () => base.replace(path: '/chat-only').toString(),
-          models: const [
-            ProviderModel(id: 'gpt-image-2'),
-            ProviderModel(id: 'embed'),
-          ],
-        ),
+  test('forwards non-chat JSON without rewriting its bytes', () async {
+    final base = Uri.parse(upstream.base);
+    await providers.save(
+      provider.copyWith(
+        protocol: ProviderProtocol.openaiChat,
+        baseUrl: base
+            .replace(path: '/relay/v4', query: 'tenant=project')
+            .toString(),
+        endpointUrl: () => base.replace(path: '/chat-only').toString(),
+        models: const [
+          ProviderModel(id: 'gpt-image-2'),
+          ProviderModel(id: 'embed', kind: ModelKind.embedding),
+          ProviderModel(id: 'rank', kind: ModelKind.rerank),
+          ProviderModel(id: 'jev', kind: ModelKind.decisions),
+        ],
+      ),
+    );
+    final seen = <({Uri uri, String payload, String? key})>[];
+    upstream.rawReply = (request) async {
+      seen.add((
+        uri: request.uri,
+        payload: await utf8.decodeStream(request),
+        key: request.headers.value('authorization'),
+      ));
+      request.response.statusCode = 422;
+      request.response.headers.contentType = ContentType.json;
+      request.response.write('{ "native_error": true }');
+      await request.response.close();
+    };
+    final client = HttpClient()..findProxy = (_) => 'DIRECT';
+    addTearDown(() => client.close(force: true));
+    for (final (path, model, field) in [
+      ('images/generations', 'gpt-image-2', 'prompt'),
+      ('embeddings', 'embed', 'input'),
+      ('rerank', 'rank', 'query'),
+      ('alpha/decisions', 'jev', 'state'),
+    ]) {
+      final payload = '{  "model" : "$model", "$field": "hello" }\n';
+      final request = await client.postUrl(
+        Uri.parse('${gateway.baseUrl}/v1/$path?format=raw'),
       );
-      final seen = <({Uri uri, String payload, String? key})>[];
-      upstream.rawReply = (request) async {
-        seen.add((
-          uri: request.uri,
-          payload: await utf8.decodeStream(request),
-          key: request.headers.value('authorization'),
-        ));
-        request.response.statusCode = 422;
-        request.response.headers.contentType = ContentType.json;
-        request.response.write('{ "native_error": true }');
-        await request.response.close();
-      };
-      final client = HttpClient()..findProxy = (_) => 'DIRECT';
-      addTearDown(() => client.close(force: true));
-      for (final (path, model, field) in [
-        ('images/generations', 'gpt-image-2', 'prompt'),
-        ('embeddings', 'embed', 'input'),
-      ]) {
-        final payload = '{  "model" : "$model", "$field": "hello" }\n';
-        final request = await client.postUrl(
-          Uri.parse('${gateway.baseUrl}/v1/$path?format=raw'),
-        );
-        request.headers
-          ..set('authorization', 'Bearer baocode')
-          ..contentType = ContentType.json;
-        request.write(payload);
-        final answer = await request.close();
-        expect(answer.statusCode, 422);
-        expect(await utf8.decodeStream(answer), '{ "native_error": true }');
-        expect(
-          seen.last.uri.toString(),
-          '/relay/v4/$path?tenant=project&format=raw',
-        );
-        expect(seen.last.payload, payload);
-        expect(seen.last.key, 'Bearer upstream-secret');
-      }
-      expect(seen, hasLength(2));
-    },
-  );
+      request.headers
+        ..set('authorization', 'Bearer baocode')
+        ..contentType = ContentType.json;
+      request.write(payload);
+      final answer = await request.close();
+      expect(answer.statusCode, 422);
+      expect(await utf8.decodeStream(answer), '{ "native_error": true }');
+      expect(
+        seen.last.uri.toString(),
+        '/relay/v4/$path?tenant=project&format=raw',
+      );
+      expect(seen.last.payload, payload);
+      expect(seen.last.key, 'Bearer upstream-secret');
+    }
+    expect(seen, hasLength(4));
+  });
 
   test(
     'uses a model endpoint and streams a multipart upload unchanged',
@@ -545,6 +546,75 @@ void main() {
       expect(await ledger.range(), hasLength(1));
     },
   );
+
+  test('lists OpenRouter modalities for every configured kind', () async {
+    await providers.save(
+      provider.copyWith(
+        models: [
+          for (final kind in ModelKind.values)
+            ProviderModel(
+              id: kind.id,
+              kind: kind,
+              images: kind != ModelKind.chat,
+            ),
+        ],
+      ),
+    );
+    final answer = await _ask(gateway, '/v1/models');
+    expect(answer.status, 200);
+    final listed = jsonDecode(answer.text) as Map;
+    expect(listed['object'], 'list');
+    final data = listed['data'] as List;
+    expect(data, hasLength(ModelKind.values.length));
+    for (final (index, kind) in ModelKind.values.indexed) {
+      final model = data[index] as Map;
+      expect(model['id'], '@a/${kind.id}');
+      expect(model['object'], 'model');
+      expect(model['owned_by'], 'a');
+      expect(model['kind'], kind.id);
+      expect(model['architecture']['output_modalities'], switch (kind) {
+        ModelKind.chat => ['text'],
+        ModelKind.image => ['image'],
+        ModelKind.imageChat => ['text', 'image'],
+        ModelKind.embedding => ['embeddings'],
+        ModelKind.rerank => ['rerank'],
+        ModelKind.decisions => ['decisions'],
+      });
+      expect(
+        model['architecture']['input_modalities'],
+        kind == ModelKind.chat ||
+                kind == ModelKind.embedding ||
+                kind == ModelKind.rerank
+            ? ['text']
+            : ['text', 'image'],
+      );
+    }
+    expect(upstream.seen, isEmpty);
+  });
+
+  for (final kind in [
+    ModelKind.embedding,
+    ModelKind.rerank,
+    ModelKind.decisions,
+  ]) {
+    test('${kind.id} is not sent to conversation endpoints', () async {
+      await providers.save(
+        provider.copyWith(
+          models: [ProviderModel(id: 'one', kind: kind)],
+        ),
+      );
+      for (final protocol in ['chat', 'responses', 'anthropic']) {
+        final answer = await _ask(
+          gateway,
+          _path(protocol),
+          body: _body(protocol),
+        );
+        expect(answer.status, 400);
+        expect(answer.text, contains('does not support conversation'));
+      }
+      expect(upstream.seen, isEmpty);
+    });
+  }
 
   test(
     'aggregates enabled models, retains qualified IDs, and follows changes',

@@ -518,11 +518,12 @@ List<RemoteModel> parseModelList(Object? json) {
   final seen = <String>{};
   for (final item in list) {
     if (item is! Map) continue;
-    // Gemini's `/models` lists embedding and other non-chat models beside
-    // `generateContent` ones: keep only those that answer it when the list
-    // declares methods.
+    // Keep both conversation and embedding models, not unrelated methods.
     if (item['supportedGenerationMethods'] case final List methods
-        when methods.isNotEmpty && !methods.contains('generateContent')) {
+        when methods.isNotEmpty &&
+            !methods.contains('generateContent') &&
+            !methods.contains('embedContent') &&
+            !methods.contains('batchEmbedContents')) {
       continue;
     }
     final rawId = item['id'];
@@ -573,11 +574,14 @@ List<RemoteModel> parseModelList(Object? json) {
           ],
           _ => null,
         },
-        images: switch (item['modalities']) {
-          {'input': final List inputs} => inputs.any(
-            (input) => input is String && input.startsWith('image'),
-          ),
-          _ => null,
+        images: switch (item['architecture']) {
+          {'input_modalities': final List inputs} => inputs.contains('image'),
+          _ => switch (item['modalities']) {
+            {'input': final List inputs} => inputs.any(
+              (input) => input is String && input.startsWith('image'),
+            ),
+            _ => null,
+          },
         },
         kind: _kindOf(item),
       ),
@@ -591,7 +595,13 @@ List<RemoteModel> parseModelList(Object? json) {
 /// `output_modalities`, magpie's `modalities.output`), or its type
 /// (SiliconFlow's `image`, `text-to-image`). Null when it does not say.
 ModelKind? _kindOf(Map item) {
-  if (item['kind'] == 'image') return ModelKind.image;
+  if (ModelKind.parse(item['kind']) case final kind?) return kind;
+  if (item['supportedGenerationMethods'] case final List methods
+      when !methods.contains('generateContent') &&
+          (methods.contains('embedContent') ||
+              methods.contains('batchEmbedContents'))) {
+    return ModelKind.embedding;
+  }
   final outputs = switch (item['architecture']) {
     {'output_modalities': final List outputs} => outputs,
     _ => switch ((item['output_modalities'], item['modalities'])) {
@@ -601,12 +611,24 @@ ModelKind? _kindOf(Map item) {
     },
   };
   if (outputs != null) {
-    if (!outputs.contains('image')) return ModelKind.chat;
-    return outputs.contains('text') ? ModelKind.imageChat : ModelKind.image;
+    if (outputs.contains('embeddings') || outputs.contains('embedding')) {
+      return ModelKind.embedding;
+    }
+    if (outputs.contains('rerank')) return ModelKind.rerank;
+    if (outputs.contains('decisions')) return ModelKind.decisions;
+    if (outputs.contains('image')) {
+      return outputs.contains('text') ? ModelKind.imageChat : ModelKind.image;
+    }
+    if (outputs.contains('text')) return ModelKind.chat;
   }
   for (final key in const ['type', 'sub_type', 'model_type', 'task']) {
     if (item[key] case final String type) {
       final lower = type.toLowerCase();
+      if (const {'embedding', 'embeddings', 'text-embedding'}.contains(lower)) {
+        return ModelKind.embedding;
+      }
+      if (lower == 'rerank' || lower == 'reranker') return ModelKind.rerank;
+      if (lower == 'decisions') return ModelKind.decisions;
       if (lower == 'image' ||
           lower.contains('text-to-image') ||
           lower.contains('image-generation') ||

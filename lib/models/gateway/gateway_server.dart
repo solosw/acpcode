@@ -193,6 +193,23 @@ class GatewayServer {
               'upstream': provider.name,
               'protocol': provider.protocolOf(model).id,
               'kind': model.kind.id,
+              'architecture': {
+                'input_modalities': [
+                  'text',
+                  if (model.images &&
+                      model.kind != ModelKind.embedding &&
+                      model.kind != ModelKind.rerank)
+                    'image',
+                ],
+                'output_modalities': switch (model.kind) {
+                  ModelKind.chat => ['text'],
+                  ModelKind.image => ['image'],
+                  ModelKind.imageChat => ['text', 'image'],
+                  ModelKind.embedding => ['embeddings'],
+                  ModelKind.rerank => ['rerank'],
+                  ModelKind.decisions => ['decisions'],
+                },
+              },
             },
         ];
         return await _json(request.response, 200, {
@@ -239,10 +256,11 @@ class GatewayServer {
         throw const _Failure(400, 'A model is required');
       }
       final found = _resolve(name);
-      if (found.model.kind == ModelKind.image) {
+      if (found.model.kind != ModelKind.chat &&
+          found.model.kind != ModelKind.imageChat) {
         throw const _Failure(
           400,
-          'This image model does not support conversation endpoints',
+          'This model does not support conversation endpoints',
         );
       }
       final provider = found.provider.speakingFor(found.model.id);

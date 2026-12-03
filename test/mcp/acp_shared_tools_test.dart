@@ -7,6 +7,7 @@ import 'dart:io';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/kernel/acp/acp_mcp.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/mcp/tools_bridge.dart';
 import 'package:baocode/mcp/tools_protocol.dart';
 import 'package:baocode/mcp/tools_registration.dart';
@@ -164,6 +165,18 @@ void main() {
       loaded.close();
     },
   );
+
+  test('management switch also excludes the shared built-in server', () async {
+    final previous = ExtensionSwitches.current;
+    addTearDown(() => ExtensionSwitches.current = previous);
+    ExtensionSwitches.current = () =>
+        const ExtensionSwitches(disabledServers: {'baocode'});
+    final loaded = await load('/project');
+    expect(loaded.servers, isEmpty);
+    expect(loaded.warnings, isEmpty);
+    expect(loaded.onClose, isNull);
+    loaded.close();
+  });
 
   test(
     'another data profile is not silently attached to the running app',

@@ -210,7 +210,8 @@ abstract final class Magpie {
         (model.kind ?? guessModelKind(model.id)).generatesImages;
     final chat = {
       for (final model in listed)
-        if (!image(model)) model.id,
+        if ((model.kind ?? guessModelKind(model.id)) == ModelKind.chat)
+          model.id,
     };
     final wanted = {
       for (final id in chat)

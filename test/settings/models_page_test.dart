@@ -544,6 +544,47 @@ void main() {
     expect(find.text('Gateway · Flash'), findsOneWidget);
   });
 
+  for (final (kind, label) in [
+    (ModelKind.embedding, 'Embedding'),
+    (ModelKind.rerank, 'Rerank'),
+    (ModelKind.decisions, 'Decisions (Jev)'),
+  ]) {
+    testWidgets('model editor saves ${kind.id} without chat options', (
+      tester,
+    ) async {
+      await providers.save(
+        const ModelProvider(
+          id: 'gw',
+          name: 'Gateway',
+          protocol: ProviderProtocol.openaiChat,
+          baseUrl: 'https://gw.example.com/v1',
+        ),
+      );
+      await pump(tester);
+      await tester.tap(find.text('Gateway'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Add Model…'));
+      await tester.pumpAndSettle();
+      final fields = find.descendant(
+        of: find.byType(ModelEditDialog),
+        matching: find.byType(EditableText),
+      );
+      await tester.enterText(fields.first, 'custom-model');
+      await tester.tap(find.bySemanticsLabel('Used for: Conversations'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+      expect(find.text('Thinking Efforts'), findsNothing);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final provider = providers.provider('gw')!;
+      expect(provider.models.single.kind, kind);
+      expect(provider.enabledModels, isEmpty);
+      expect(provider.imageModels, isEmpty);
+      expect(find.text(label), findsOneWidget);
+    });
+  }
+
   testWidgets('a model is added by hand, and edited', (tester) async {
     await providers.save(
       const ModelProvider(

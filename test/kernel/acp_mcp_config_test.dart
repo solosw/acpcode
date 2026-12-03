@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:baocode/kernel/acp/acp_mcp.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/extension_switches.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -77,6 +78,67 @@ void main() {
       expect(byName['api']!['headers'], [
         {'name': 'Authorization', 'value': 'Bearer override'},
       ]);
+    },
+  );
+
+  test(
+    'management switches exclude every scope and are reread on reload',
+    () async {
+      final directory = Directory.systemTemp.createTempSync(
+        'acp-mcp-switches-',
+      );
+      addTearDown(() => directory.deleteSync(recursive: true));
+      final home = p.join(directory.path, 'home');
+      final config = p.join(home, '.claude');
+      final project = p.join(directory.path, 'project');
+      Directory(config).createSync(recursive: true);
+      Directory(project).createSync();
+      File(p.join(home, '.claude.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'user-off': {'command': Platform.resolvedExecutable},
+            'on': {'command': Platform.resolvedExecutable},
+          },
+          'projects': {
+            project: {
+              'mcpServers': {
+                'private-off': {'command': Platform.resolvedExecutable},
+              },
+            },
+          },
+        }),
+      );
+      File(p.join(project, '.mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'shared-off': {'command': Platform.resolvedExecutable},
+            'bad-off': {'url': r'${MISSING_ENDPOINT}'},
+          },
+        }),
+      );
+      final previous = ExtensionSwitches.current;
+      addTearDown(() => ExtensionSwitches.current = previous);
+      var switches = const ExtensionSwitches(
+        disabledServers: {'user-off', 'private-off', 'shared-off', 'bad-off'},
+      );
+      ExtensionSwitches.current = () => switches;
+      ClaudeEnvironment.use({});
+      addTearDown(() => ClaudeEnvironment.use(null));
+      Future<AcpMcpServers> load() => loadAcpMcpServers(
+        KernelContext(cwd: project),
+        const {'http': true},
+        environment: {'HOME': home, 'CLAUDE_CONFIG_DIR': config},
+      );
+      final disabled = await load();
+      expect(disabled.servers.map((server) => server['name']), ['on']);
+      expect(disabled.warnings, isEmpty);
+      switches = switches.withServer('user-off', true);
+      final enabled = await load();
+      expect(
+        enabled.servers.map((server) => server['name']),
+        unorderedEquals(['on', 'user-off']),
+      );
+      expect(enabled.warnings, isEmpty);
     },
   );
 

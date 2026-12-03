@@ -7741,6 +7741,15 @@ class AppLocalizationsZh extends AppLocalizations {
   String get modelsKindImageChat => '图片生成（对话接口）';
 
   @override
+  String get modelsKindEmbedding => '嵌入（Embedding）';
+
+  @override
+  String get modelsKindRerank => '重排（Rerank）';
+
+  @override
+  String get modelsKindDecisions => '决策（Jev）';
+
+  @override
   String get modelsKindDescription =>
       '图片模型不出现在模型选择器里：agent 通过 generate_image 工具用它们生成图片。';
 

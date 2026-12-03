@@ -406,7 +406,7 @@ class ChannelAccount extends ChangeNotifier {
         listed,
         enable: {
           for (final model in listed)
-            if (!(model.kind ?? guessModelKind(model.id)).generatesImages)
+            if ((model.kind ?? guessModelKind(model.id)) == ModelKind.chat)
               model.id,
         },
       ),

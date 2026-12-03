@@ -1785,7 +1785,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                         _testModels([
                           // Not the image models': a picture costs.
                           for (final model in shown)
-                            if (!model.kind.generatesImages) model,
+                            if (model.kind == ModelKind.chat) model,
                         ]),
                       ),
                     ),
@@ -2218,6 +2218,14 @@ class _ModelRow extends StatelessWidget {
                         l10n.modelsImageBadge,
                         tooltip: l10n.modelsKindDescription,
                       ),
+                    ] else if (model.kind != ModelKind.chat) ...[
+                      const SizedBox(width: 6),
+                      ModelBadge(switch (model.kind) {
+                        ModelKind.embedding => l10n.modelsKindEmbedding,
+                        ModelKind.rerank => l10n.modelsKindRerank,
+                        ModelKind.decisions => l10n.modelsKindDecisions,
+                        _ => model.kind.id,
+                      }),
                     ] else if (!model.images) ...[
                       const SizedBox(width: 6),
                       ModelBadge(l10n.modelsNoImages),
@@ -2281,7 +2289,7 @@ class _ModelRow extends StatelessWidget {
                         l10n.modelsTestModel,
                         enabled:
                             test?.running != true &&
-                            !model.kind.generatesImages,
+                            model.kind == ModelKind.chat,
                         onSelected: onTest,
                       ),
                       // To ask about it, or to take a new address from it.

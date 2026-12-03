@@ -13395,6 +13395,24 @@ abstract class AppLocalizations {
   /// **'Image generation (in a conversation)'**
   String get modelsKindImageChat;
 
+  /// No description provided for @modelsKindEmbedding.
+  ///
+  /// In en, this message translates to:
+  /// **'Embedding'**
+  String get modelsKindEmbedding;
+
+  /// No description provided for @modelsKindRerank.
+  ///
+  /// In en, this message translates to:
+  /// **'Rerank'**
+  String get modelsKindRerank;
+
+  /// No description provided for @modelsKindDecisions.
+  ///
+  /// In en, this message translates to:
+  /// **'Decisions (Jev)'**
+  String get modelsKindDecisions;
+
   /// No description provided for @modelsKindDescription.
   ///
   /// In en, this message translates to:

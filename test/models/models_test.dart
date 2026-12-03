@@ -1173,6 +1173,7 @@ void main() {
       });
       expect(gemini.map((m) => m.id), [
         'gemini-2.5-pro',
+        'text-embedding-004',
         'gemini-relay-custom',
       ]);
       expect(gemini.first.label, 'Gemini 2.5 Pro');
@@ -1956,7 +1957,12 @@ void main() {
             ),
             'g-key',
           );
-          expect(models.map((m) => m.id), ['gemini-2.5-pro', 'gemini-3-flash']);
+          expect(models.map((m) => m.id), [
+            'gemini-2.5-pro',
+            'embedding-001',
+            'gemini-3-flash',
+          ]);
+          expect(models[1].kind, ModelKind.embedding);
           expect(headers, ['g-key', 'g-key']);
           expect(queries, [
             '/v1beta/models?pageSize=1000',

@@ -94,7 +94,16 @@ enum ModelKind {
   /// Pictures, asked in a conversation (Chat Completions with
   /// `modalities`, as OpenRouter's Gemini image models): the agents'
   /// `generate_image`, not the picker.
-  imageChat('image-chat');
+  imageChat('image-chat'),
+
+  /// Vectors for retrieval.
+  embedding('embedding'),
+
+  /// Relevance scores for query-document pairs.
+  rerank('rerank'),
+
+  /// Structured decisions, such as TypeSafe's Jev.
+  decisions('decisions');
 
   const ModelKind(this.id);
 
@@ -102,7 +111,7 @@ enum ModelKind {
   final String id;
 
   /// Whether it makes pictures, not conversations.
-  bool get generatesImages => this != chat;
+  bool get generatesImages => this == image || this == imageChat;
 
   static ModelKind? parse(Object? id) =>
       values.where((value) => value.id == id).firstOrNull;
@@ -120,6 +129,15 @@ final _guessedKinds = <String, ModelKind>{};
 ModelKind _guessModelKind(String id) {
   final name = id.toLowerCase().split('/').last;
   final words = name.split(RegExp(r'[-_.:\s]+'));
+  if (words.contains('rerank') || words.contains('reranker')) {
+    return ModelKind.rerank;
+  }
+  if (words.contains('embedding') ||
+      words.contains('embeddings') ||
+      words.contains('embed')) {
+    return ModelKind.embedding;
+  }
+  if (words.first == 'jev') return ModelKind.decisions;
   // Not a video model's (`grok-imagine-video`): those are not made here.
   if (words.contains('video')) return ModelKind.chat;
   final image = words.any(_imageWords.contains);
@@ -772,7 +790,7 @@ class ModelProvider {
   List<ProviderModel> get enabledModels =>
       _enabled[this] ??= List.unmodifiable([
         for (final model in sortedModels)
-          if (model.enabled && !model.kind.generatesImages) model,
+          if (model.enabled && model.kind == ModelKind.chat) model,
       ]);
 
   /// The image models turned on: the agents' `generate_image`'s.

@@ -16,6 +16,7 @@ import '../../remote/remote_location.dart';
 import '../../remote/remote_mcp.dart';
 import '../../remote/ssh_host.dart';
 import '../agent_kernel.dart';
+import '../extension_switches.dart';
 import '../claude_code/claude_environment.dart';
 import 'acp_mcp.dart';
 
@@ -54,14 +55,17 @@ Future<AcpMcpServers> loadAcpMcpServers(
           RemoteHostSettings.instance.localAccess(host.host)
       ? await localMcpDefaults(localEnvironment)
       : const <String, Map<String, Object?>>{};
-  final items = await store.list(
-    CustomizationKind.mcps,
-    project: project,
-    mcpDefaults: {
-      if (host != null && http != null) 'baocode': appDefault,
-      ...local,
-    },
-  );
+  final items =
+      (await store.list(
+            CustomizationKind.mcps,
+            project: project,
+            mcpDefaults: {
+              if (host != null && http != null) 'baocode': appDefault,
+              ...local,
+            },
+          ))
+          .where((item) => ExtensionSwitches.current().serverEnabled(item.name))
+          .toList();
   if (items.isEmpty) return const AcpMcpServers();
   final Map<String, String> inherited;
   if (host == null) {

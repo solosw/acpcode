@@ -29,6 +29,23 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.1.2">
+    <h2 class="plain"><a href="#v2.1.2">2.1.2</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Model settings now support Embedding, Rerank, and structured decision models such as Jev. Non-conversation models stay out of the chat picker and conversation tests.</li>
+    <li>The local gateway model list now includes OpenRouter-style input and output modalities alongside its OpenAI-compatible fields.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Upstream model discovery recognizes capability metadata and includes Gemini embedding models.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>ACP agents now respect disabled MCP services, including user, project, and built-in services. Restart an existing agent session to apply the change.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.1.1">
     <h2 class="plain"><a href="#v2.1.1">2.1.1</a></h2>
     <p>New</p>

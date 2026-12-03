@@ -707,7 +707,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   /// [_protocol] as kept: none for a picture's model, or on an upstream
   /// signed in to (Codex) or Antigravity ACP, whose models all go as it does.
   ProviderProtocol? get _keptProtocol =>
-      _shownKind.generatesImages ||
+      _shownKind != ModelKind.chat ||
           widget.provider.protocol.usesAccounts ||
           _isAgy
       ? null
@@ -729,6 +729,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   /// picked: the upstream's endpoint if it speaks the upstream's
   /// protocol, else as the base URL says.
   String get _endpointUrlByDefault {
+    if (_shownKind != ModelKind.chat) return '';
     final provider = widget.provider;
     final protocol = _protocol ?? provider.protocol;
     final speaking = provider.copyWith(
@@ -935,7 +936,9 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                 ),
               )
             else ...[
-              if (!widget.provider.protocol.usesAccounts && !_isAgy)
+              if (_shownKind == ModelKind.chat &&
+                  !widget.provider.protocol.usesAccounts &&
+                  !_isAgy)
                 _field(
                   l10n.modelsEndpoint,
                   Column(
@@ -995,7 +998,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                     ],
                   ),
                 ),
-              if (!_isAgy)
+              if (_shownKind == ModelKind.chat && !_isAgy)
                 _field(
                   l10n.modelsContextWindow,
                   IdeInputBox(
@@ -1008,24 +1011,25 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                         : IdeInputValidation(contextError),
                   ),
                 ),
-              _field(
-                l10n.modelsEffortOptions,
-                _OptionList<String>(
-                  options: _efforts ?? ProviderModel.defaultEfforts,
-                  description: l10n.modelsEffortOptionsDescription,
-                  label: effortLabel,
-                  parse: _parseEffort,
-                  addHint: l10n.modelsEffortAddHint,
-                  invalid: l10n.modelsEffortInvalid,
-                  onChanged: (efforts) => setState(
-                    () => _efforts = _sameAs(
-                      efforts,
-                      ProviderModel.defaultEfforts,
+              if (_shownKind == ModelKind.chat)
+                _field(
+                  l10n.modelsEffortOptions,
+                  _OptionList<String>(
+                    options: _efforts ?? ProviderModel.defaultEfforts,
+                    description: l10n.modelsEffortOptionsDescription,
+                    label: effortLabel,
+                    parse: _parseEffort,
+                    addHint: l10n.modelsEffortAddHint,
+                    invalid: l10n.modelsEffortInvalid,
+                    onChanged: (efforts) => setState(
+                      () => _efforts = _sameAs(
+                        efforts,
+                        ProviderModel.defaultEfforts,
+                      ),
                     ),
                   ),
                 ),
-              ),
-              if (!_isAgy)
+              if (_shownKind == ModelKind.chat && !_isAgy)
                 _field(
                   l10n.modelsContextOptions,
                   _OptionList<int>(
@@ -1047,11 +1051,13 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                     ),
                   ),
                 ),
-              _check(
-                l10n.modelsNoImages,
-                !_images,
-                (value) => setState(() => _images = !value),
-              ),
+              if (_shownKind == ModelKind.chat ||
+                  _shownKind == ModelKind.decisions)
+                _check(
+                  l10n.modelsNoImages,
+                  !_images,
+                  (value) => setState(() => _images = !value),
+                ),
             ],
           ],
         ),
@@ -1064,6 +1070,9 @@ String _kindName(AppLocalizations l10n, ModelKind kind) => switch (kind) {
   ModelKind.chat => l10n.modelsKindChat,
   ModelKind.image => l10n.modelsKindImage,
   ModelKind.imageChat => l10n.modelsKindImageChat,
+  ModelKind.embedding => l10n.modelsKindEmbedding,
+  ModelKind.rerank => l10n.modelsKindRerank,
+  ModelKind.decisions => l10n.modelsKindDecisions,
 };
 
 /// Options a model offers in the picker, each removed by its ×, others

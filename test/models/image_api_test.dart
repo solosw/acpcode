@@ -59,6 +59,84 @@ void main() {
       }
     });
 
+    test('non-conversation kinds survive storage and stay out of pickers', () {
+      for (final (id, kind) in [
+        ('text-embedding-3-small', ModelKind.embedding),
+        ('bge-reranker-v2-m3', ModelKind.rerank),
+        ('typesafe/jev-latest', ModelKind.decisions),
+      ]) {
+        expect(guessModelKind(id), kind);
+        expect(kind.generatesImages, isFalse);
+        final provider = ModelProvider(
+          id: 'p',
+          name: 'P',
+          models: [
+            const ProviderModel(id: 'chat'),
+            ProviderModel(id: id),
+            ProviderModel(id: 'custom', kind: kind),
+          ],
+        );
+        final restored = ModelProvider.fromJson(provider.toJson())!;
+        expect(restored.models.last.kind, kind);
+        expect(restored.enabledModels.map((m) => m.id), ['chat']);
+        expect(restored.imageModels, isEmpty);
+        final providers = ModelProviders.memory(providers: [restored]);
+        expect(providers.resolve('@p/$id'), isNull);
+        providers.dispose();
+      }
+    });
+
+    test('upstream metadata identifies embeddings, rerank and decisions', () {
+      final listed = parseModelList({
+        'data': [
+          {
+            'id': 'vector',
+            'architecture': {
+              'input_modalities': ['text'],
+              'output_modalities': ['embeddings'],
+            },
+          },
+          {'id': 'rank', 'type': 'rerank'},
+          {
+            'id': 'judge',
+            'architecture': {
+              'output_modalities': ['decisions'],
+            },
+          },
+          {'id': 'custom', 'kind': 'embedding'},
+          {
+            'id': 'gemini-vector',
+            'supportedGenerationMethods': ['embedContent'],
+          },
+          {
+            'id': 'vision',
+            'architecture': {
+              'input_modalities': ['text', 'image'],
+              'output_modalities': ['text'],
+            },
+          },
+          {'id': 'gpt-image-custom', 'kind': 'chat'},
+        ],
+      });
+      expect(listed.map((m) => m.kind), [
+        ModelKind.embedding,
+        ModelKind.rerank,
+        ModelKind.decisions,
+        ModelKind.embedding,
+        ModelKind.embedding,
+        ModelKind.chat,
+        ModelKind.chat,
+      ]);
+      final models = mergeModelList(
+        [],
+        listed,
+        enable: listed.map((m) => m.id).toSet(),
+      );
+      expect(models.first.images, isFalse);
+      expect(models[5].images, isTrue);
+      expect(models.last.kindSet, ModelKind.chat);
+    });
+
     test('as an upstream lists it, kept only where its name tells else', () {
       final listed = parseModelList({
         'data': [

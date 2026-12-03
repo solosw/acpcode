@@ -8215,6 +8215,15 @@ class AppLocalizationsEn extends AppLocalizations {
   String get modelsKindImageChat => 'Image generation (in a conversation)';
 
   @override
+  String get modelsKindEmbedding => 'Embedding';
+
+  @override
+  String get modelsKindRerank => 'Rerank';
+
+  @override
+  String get modelsKindDecisions => 'Decisions (Jev)';
+
+  @override
   String get modelsKindDescription =>
       'Image models are not offered in the model picker: agents make pictures with them through the generate_image tool.';
 
