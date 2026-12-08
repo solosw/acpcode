@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -591,6 +592,59 @@ void main() {
         ),
       );
     });
+
+    test(
+      'returns unchanged when stamp matches and fresh bytes after overwrite',
+      () async {
+        final dir = await Directory.systemTemp.createTemp(
+          'bridge_image_stamp_',
+        );
+        addTearDown(() => dir.delete(recursive: true));
+        final imgFile = File('${dir.path}/shot.png');
+        final v1 = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 1, 2, 3]);
+        final v2 = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 9, 8, 7, 6]);
+        await imgFile.writeAsBytes(v1);
+
+        final localWorkspace = Workspace(
+          projects: [Project('tmp', dir.path)],
+          kernels: workspace.kernels,
+        );
+        addTearDown(localWorkspace.dispose);
+        final (_, desktop) = await peers();
+        final localBridge = WorkspaceBridge(
+          workspace: localWorkspace,
+          peer: desktop,
+          device: () =>
+              const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+        );
+        addTearDown(localBridge.dispose);
+
+        final first = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+        }) as Map<String, Object?>;
+        expect(base64Decode(first['data']! as String), v1);
+        final stamp1 = first['stamp'] as String?;
+        expect(stamp1, isNotNull);
+
+        final same = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+          'stamp': stamp1,
+        }) as Map<String, Object?>;
+        expect(same['unchanged'], isTrue);
+        expect(same.containsKey('data'), isFalse);
+
+        await imgFile.writeAsBytes(v2);
+        final updated = await localBridge.handle(LinkMethods.image, {
+          'project': dir.path,
+          'path': 'shot.png',
+          'stamp': stamp1,
+        }) as Map<String, Object?>;
+        expect(base64Decode(updated['data']! as String), v2);
+        expect(updated['stamp'], isNot(stamp1));
+      },
+    );
   });
 
   test('a bot\'s agent: its model the user picks, not how it asks', () async {
@@ -1006,66 +1060,63 @@ void main() {
     });
   });
 
-  test(
-    'with acks, a stalled phone never accumulates stale updates and jumps '
-    'straight to the latest state once it acks',
-    () async {
-      // A fresh pair without a mirror so we control acks manually.
-      final (rawPhone, rawDesktop) = await peers();
-      final ackBridge = WorkspaceBridge(
-        workspace: workspace,
-        peer: rawDesktop,
-        device: () => const DeviceInfo(name: 'M', kind: 'mac', system: 'macOS'),
-        throttle: const Duration(milliseconds: 5),
-        acks: true,
-        maxInFlight: 1,
-      )..start();
-      addTearDown(() async {
-        ackBridge.dispose();
-        await rawPhone.close();
-        await rawDesktop.close();
+  test('with acks, a stalled phone never accumulates stale updates and jumps '
+      'straight to the latest state once it acks', () async {
+    // A fresh pair without a mirror so we control acks manually.
+    final (rawPhone, rawDesktop) = await peers();
+    final ackBridge = WorkspaceBridge(
+      workspace: workspace,
+      peer: rawDesktop,
+      device: () => const DeviceInfo(name: 'M', kind: 'mac', system: 'macOS'),
+      throttle: const Duration(milliseconds: 5),
+      acks: true,
+      maxInFlight: 1,
+    )..start();
+    addTearDown(() async {
+      ackBridge.dispose();
+      await rawPhone.close();
+      await rawDesktop.close();
+    });
+    final received = <Map<String, Object?>>[];
+    rawPhone.events
+        .where((e) => e.name == LinkEvents.session)
+        .listen((e) => received.add(e.data! as Map<String, Object?>));
+
+    final id = WorkspaceBridge.idOf(workspace.threads.first);
+    await ackBridge.handle(LinkMethods.open, {'session': id});
+
+    final session = workspace.threads.first.session;
+    session.send(const ComposerMessage(text: 'go'));
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    // First update went out (seq 1); without an ack, further chunks coalesce.
+    expect(received, hasLength(1));
+    expect(received.first['seq'], 1);
+
+    for (final chunk in ['one ', 'two ', 'three ', 'four']) {
+      cli.push({
+        'type': 'stream_event',
+        'event': {
+          'type': 'content_block_delta',
+          'index': 0,
+          'delta': {'type': 'text_delta', 'text': chunk},
+        },
       });
-      final received = <Map<String, Object?>>[];
-      rawPhone.events
-          .where((e) => e.name == LinkEvents.session)
-          .listen((e) => received.add(e.data! as Map<String, Object?>));
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    cli.push({'type': 'result', 'is_error': false});
+    await Future<void>.delayed(const Duration(milliseconds: 25));
 
-      final id = WorkspaceBridge.idOf(workspace.threads.first);
-      await ackBridge.handle(LinkMethods.open, {'session': id});
+    // Still paused at 1 unacked frame — zero queue buildup!
+    expect(received, hasLength(1));
 
-      final session = workspace.threads.first.session;
-      session.send(const ComposerMessage(text: 'go'));
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-      // First update went out (seq 1); without an ack, further chunks coalesce.
-      expect(received, hasLength(1));
-      expect(received.first['seq'], 1);
-
-      for (final chunk in ['one ', 'two ', 'three ', 'four']) {
-        cli.push({
-          'type': 'stream_event',
-          'event': {
-            'type': 'content_block_delta',
-            'index': 0,
-            'delta': {'type': 'text_delta', 'text': chunk},
-          },
-        });
-        await Future<void>.delayed(const Duration(milliseconds: 10));
-      }
-      cli.push({'type': 'result', 'is_error': false});
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-
-      // Still paused at 1 unacked frame — zero queue buildup!
-      expect(received, hasLength(1));
-
-      // Phone catches up and acks seq 1 -> desktop sends ONE update with the
-      // final finished state (live: false) instead of replaying every chunk.
-      await rawPhone.emit(LinkEvents.ack, {'session': id, 'seq': 1});
-      await Future<void>.delayed(const Duration(milliseconds: 25));
-      expect(received, hasLength(2));
-      expect(received.last['seq'], 2);
-      expect(received.last['live'], isFalse);
-    },
-  );
+    // Phone catches up and acks seq 1 -> desktop sends ONE update with the
+    // final finished state (live: false) instead of replaying every chunk.
+    await rawPhone.emit(LinkEvents.ack, {'session': id, 'seq': 1});
+    await Future<void>.delayed(const Duration(milliseconds: 25));
+    expect(received, hasLength(2));
+    expect(received.last['seq'], 2);
+    expect(received.last['live'], isFalse);
+  });
 
   test('streaming thinking items use append patches', () {
     final slimmer = LinkSessionSlimmer();
@@ -1131,80 +1182,516 @@ void main() {
     },
   );
 
-  test(
-    'queued messages sync to the phone and can be moved, cancelled, or sent now',
-    () async {
-      final opened = await open();
-      expect(opened.queued, isEmpty);
+  test('queued messages sync to the phone and can be moved, cancelled, or sent now', () async {
+    final opened = await open();
+    expect(opened.queued, isEmpty);
 
-      // Start a turn, then send three messages with now: false so they queue
-      // (q1 is handed to the CLI, q2 & q3 are held in the kernel queue).
-      await bridge.handle(LinkMethods.send, {'session': id, 'text': 'turn 1'});
-      final r1 =
-          (await bridge.handle(LinkMethods.send, {
-                'session': id,
-                'text': 'queued 1',
-                'now': false,
-              }))!
-              as Map<String, Object?>;
-      final r2 =
-          (await bridge.handle(LinkMethods.send, {
-                'session': id,
-                'text': 'queued 2',
-                'now': false,
-              }))!
-              as Map<String, Object?>;
-      final r3 =
-          (await bridge.handle(LinkMethods.send, {
-                'session': id,
-                'text': 'queued 3',
-                'now': false,
-              }))!
-              as Map<String, Object?>;
-      final q1 = r1['turn'] as String;
-      final q2 = r2['turn'] as String;
-      final q3 = r3['turn'] as String;
+    // Start a turn, then send three messages with now: false so they queue
+    // (q1 is handed to the CLI, q2 & q3 are held in the kernel queue).
+    await bridge.handle(LinkMethods.send, {'session': id, 'text': 'turn 1'});
+    final r1 =
+        (await bridge.handle(LinkMethods.send, {
+              'session': id,
+              'text': 'queued 1',
+              'now': false,
+            }))!
+            as Map<String, Object?>;
+    final r2 =
+        (await bridge.handle(LinkMethods.send, {
+              'session': id,
+              'text': 'queued 2',
+              'now': false,
+            }))!
+            as Map<String, Object?>;
+    final r3 =
+        (await bridge.handle(LinkMethods.send, {
+              'session': id,
+              'text': 'queued 3',
+              'now': false,
+            }))!
+            as Map<String, Object?>;
+    final q1 = r1['turn'] as String;
+    final q2 = r2['turn'] as String;
+    final q3 = r3['turn'] as String;
+    await settle();
+
+    List<String> queuedTexts(LinkSessionUpdate u) => [
+      for (final entry in u.queued ?? const <Map<String, Object?>>[])
+        (ChatCodec.decode(entry['item']) as UserMessageItem).text,
+    ];
+    expect(queuedTexts(updates.last), ['queued 1', 'queued 2', 'queued 3']);
+
+    // Reorder q3 ahead of q2.
+    await bridge.handle(LinkMethods.moveQueued, {
+      'session': id,
+      'id': q3,
+      'index': 1,
+    });
+    await settle();
+    expect(queuedTexts(updates.last), ['queued 1', 'queued 3', 'queued 2']);
+
+    // Cancel q2 (held in queue, so it cancels immediately).
+    final cancelled =
+        (await bridge.handle(LinkMethods.cancelQueued, {
+              'session': id,
+              'id': q2,
+            }))!
+            as Map<String, Object?>;
+    expect(cancelled['cancelled'], isTrue);
+    await settle();
+    expect(queuedTexts(updates.last), ['queued 1', 'queued 3']);
+
+    // Send q1 now (interrupts turn 1).
+    await bridge.handle(LinkMethods.sendQueuedNow, {'session': id, 'id': q1});
+    await settle();
+    expect(
+      cli.written.any(
+        (m) =>
+            m['type'] == 'control_request' &&
+            (m['request'] as Map?)?['subtype'] == 'interrupt',
+      ),
+      isTrue,
+    );
+  });
+
+  test(
+    'background tasks propagate stoppable: false and stopTask RPC refuses them',
+    () async {
+      await open();
+      await bridge.handle(LinkMethods.send, {'session': id, 'text': 'run bg'});
       await settle();
 
-      List<String> queuedTexts(LinkSessionUpdate u) => [
-        for (final entry in u.queued ?? const <Map<String, Object?>>[])
-          (ChatCodec.decode(entry['item']) as UserMessageItem).text,
-      ];
-      expect(queuedTexts(updates.last), ['queued 1', 'queued 2', 'queued 3']);
-
-      // Reorder q3 ahead of q2.
-      await bridge.handle(LinkMethods.moveQueued, {
-        'session': id,
-        'id': q3,
-        'index': 1,
+      cli.push({
+        'type': 'system',
+        'subtype': 'task_started',
+        'task_id': 'bg-unstoppable',
+        'task_type': 'local_bash',
+        'description': 'acp server',
+        'is_backgrounded': true,
+        'stoppable': false,
+      });
+      cli.push({
+        'type': 'system',
+        'subtype': 'task_started',
+        'task_id': 'bg-stoppable',
+        'task_type': 'local_bash',
+        'description': 'claude watcher',
+        'is_backgrounded': true,
       });
       await settle();
-      expect(queuedTexts(updates.last), ['queued 1', 'queued 3', 'queued 2']);
 
-      // Cancel q2 (held in queue, so it cancels immediately).
-      final cancelled =
-          (await bridge.handle(LinkMethods.cancelQueued, {
-                'session': id,
-                'id': q2,
-              }))!
-              as Map<String, Object?>;
-      expect(cancelled['cancelled'], isTrue);
+      final tasks = updates.last.tasks;
+      final unstoppable = tasks.firstWhere((t) => t.id == 'bg-unstoppable');
+      final stoppable = tasks.firstWhere((t) => t.id == 'bg-stoppable');
+      expect(unstoppable.stoppable, isFalse);
+      expect(unstoppable.toJson()['stoppable'], isFalse);
+      expect(LinkTask.fromJson(unstoppable.toJson()).stoppable, isFalse);
+
+      expect(stoppable.stoppable, isTrue);
+      expect(stoppable.toJson().containsKey('stoppable'), isFalse);
+      expect(LinkTask.fromJson(stoppable.toJson()).stoppable, isTrue);
+
+      // stopTask RPC must be a no-op for non-stoppable tasks.
+      cli.written.clear();
+      await bridge.handle(LinkMethods.stopTask, {
+        'session': id,
+        'task': 'bg-unstoppable',
+      });
       await settle();
-      expect(queuedTexts(updates.last), ['queued 1', 'queued 3']);
+      expect(
+        cli.written.where(
+          (m) =>
+              m['type'] == 'control_request' &&
+              (m['request'] as Map?)?['subtype'] == 'stop_task',
+        ),
+        isEmpty,
+      );
 
-      // Send q1 now (interrupts turn 1).
-      await bridge.handle(LinkMethods.sendQueuedNow, {'session': id, 'id': q1});
+      // stopTask RPC still forwards stop_task for stoppable tasks.
+      await bridge.handle(LinkMethods.stopTask, {
+        'session': id,
+        'task': 'bg-stoppable',
+      });
       await settle();
       expect(
         cli.written.any(
           (m) =>
               m['type'] == 'control_request' &&
-              (m['request'] as Map?)?['subtype'] == 'interrupt',
+              (m['request'] as Map?)?['subtype'] == 'stop_task' &&
+              (m['request'] as Map?)?['task_id'] == 'bg-stoppable',
         ),
         isTrue,
       );
     },
   );
+
+  test('unchanged ImageAttachment bytes are base64-encoded once and offloaded when large', () async {
+    WorkspaceBridge.resetSerializationStatsForTest();
+    final bytes = Uint8List.fromList(
+      List<int>.generate(96 * 1024, (i) => i & 0xff),
+    );
+    final attachment = ImageAttachment(
+      bytes: bytes,
+      mediaType: 'image/png',
+      name: 'big.png',
+    );
+    final session = workspace.threads.first.session;
+    await open();
+    updates.clear();
+
+    session.send(ComposerMessage(text: 'see pic', images: [attachment]));
+    await settle();
+    // Large image was offloaded to an isolate and encoded exactly once.
+    expect(WorkspaceBridge.base64EncodeCount, 1);
+    expect(WorkspaceBridge.isolateOffloadCount, greaterThanOrEqualTo(1));
+
+    // Turn finishes -> UserMessageItem is replaced via copyWith (worked/usage)
+    // sharing the same ImageAttachment bytes; must NOT re-run base64Encode.
+    cli.push({'type': 'result', 'is_error': false});
+    await settle();
+    expect(WorkspaceBridge.base64EncodeCount, 1);
+
+    // Verify wire payload matches ChatCodec.encode byte-for-byte (key order
+    // and linkDigest parity) and image bytes round-trip cleanly.
+    final firstOpen = await open();
+    final userJson = firstOpen.items.last as Map<String, Object?>;
+    final decoded = ChatCodec.decode(userJson) as UserMessageItem;
+    expect(decoded.images.single.bytes, bytes);
+    final lastItem = session.itemAt(session.itemCount - 1);
+    expect(jsonEncode(userJson), jsonEncode(ChatCodec.encode(lastItem)));
+    expect(WorkspaceBridge.base64EncodeCount, 1);
+
+    // Reopen with `have` digests: still no redundant base64Encode.
+    final have = [for (final item in firstOpen.items) linkDigest(item)];
+    final reopened = LinkSessionUpdate.fromJson(
+      (await bridge.handle(LinkMethods.open, {'session': id, 'have': have}))!
+          as Map<String, Object?>,
+    );
+    expect(reopened.start, firstOpen.count);
+    expect(reopened.items, isEmpty);
+    expect(WorkspaceBridge.base64EncodeCount, 1);
+  });
+
+  test('large streaming updates offload slimming to Isolate.run without reordering', () async {
+    WorkspaceBridge.resetSerializationStatsForTest();
+    final mirror = LinkSessionMirror()
+      ..opened(
+        jsonDecode(
+          jsonEncode(await bridge.handle(LinkMethods.open, {'session': id})),
+        ) as Map<String, Object?>,
+      );
+    final wire = <Map<String, Object?>>[];
+    final sub = phone.events
+        .where((e) => e.name == LinkEvents.session)
+        .listen((e) => wire.add(e.data! as Map<String, Object?>));
+    addTearDown(sub.cancel);
+
+    await bridge.handle(LinkMethods.send, {'session': id, 'text': 'big'});
+    await settle();
+
+    Future<void> stream(Map<String, Object?> event) async {
+      cli.push({'type': 'stream_event', 'event': event});
+      await settle();
+    }
+
+    await stream({
+      'type': 'message_start',
+      'message': {
+        'id': 'm-big',
+        'usage': {'input_tokens': 1},
+      },
+    });
+    await stream({
+      'type': 'content_block_start',
+      'index': 0,
+      'content_block': {'type': 'text', 'text': ''},
+    });
+
+    final bigChunk = 'A' * (72 * 1024);
+    for (final chunk in [bigChunk, '-part2', '-part3', '-part4']) {
+      await stream({
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': chunk},
+      });
+    }
+
+    expect(WorkspaceBridge.isolateOffloadCount, greaterThanOrEqualTo(1));
+    final applied = [for (final update in wire) mirror.apply(update)];
+    expect(applied, everyElement(isNotNull));
+    expect(wire.where((w) => w['append'] != null), isNotEmpty);
+
+    final fresh = await open();
+    final last = applied.last!;
+    expect(last['count'], fresh.count);
+    final mirroredItems = last['items']! as List;
+    expect(
+      jsonEncode(mirroredItems),
+      jsonEncode(fresh.items.sublist(fresh.count - mirroredItems.length)),
+    );
+    expect(jsonEncode(fresh.items), contains('$bigChunk-part2-part3-part4'));
+  });
+
+  test('startAsync with offloaded slimming defers concurrent session deltas until open returns', () async {
+    final (fastPhone, fastDesktop) = await peers();
+    final fastBridge = WorkspaceBridge(
+      workspace: workspace,
+      peer: fastDesktop,
+      device: () => const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+      throttle: Duration.zero,
+    )..start();
+    addTearDown(fastBridge.dispose);
+
+    // Start an active turn and queue a large message (> 64 KiB) so
+    // `startAsync()` offloads `_slimEncode(update, full: true)` to Isolate.run.
+    await fastBridge.handle(LinkMethods.send, {'session': id, 'text': 'go'});
+    await fastBridge.handle(LinkMethods.send, {
+      'session': id,
+      'text': 'Q' * (80 * 1024),
+      'now': false,
+    });
+    await settle();
+
+    WorkspaceBridge.resetSerializationStatsForTest();
+    var openCompleted = false;
+    final eventsBeforeOpen = <Map<String, Object?>>[];
+    final wire = <Map<String, Object?>>[];
+    final sub = fastPhone.events
+        .where((e) => e.name == LinkEvents.session)
+        .listen((e) {
+          final data = e.data! as Map<String, Object?>;
+          if (!openCompleted) eventsBeforeOpen.add(data);
+          wire.add(data);
+        });
+    addTearDown(sub.cancel);
+
+    final openFuture = fastBridge.handle(LinkMethods.open, {'session': id});
+    // Mark completion on the exact microtask `handle(open)` resolves (when
+    // LinkPeer writes the `open` reply), not after the test's own delay.
+    openFuture.whenComplete(() => openCompleted = true);
+
+    // Fire live session notifications while `startAsync` is awaiting Isolate.run.
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'message_start',
+        'message': {
+          'id': 'm-open-race',
+          'usage': {'input_tokens': 1},
+        },
+      },
+    });
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_start',
+        'index': 0,
+        'content_block': {'type': 'text', 'text': ''},
+      },
+    });
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': 'during-open-1 '},
+      },
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 1));
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': 'during-open-2'},
+      },
+    });
+
+    final openedRaw = (await openFuture)! as Map<String, Object?>;
+
+    expect(WorkspaceBridge.isolateOffloadCount, greaterThanOrEqualTo(1));
+    expect(eventsBeforeOpen, isEmpty);
+
+    final mirror = LinkSessionMirror()
+      ..opened(jsonDecode(jsonEncode(openedRaw)) as Map<String, Object?>);
+
+    // Push one more delta after open completes and verify everything applies
+    // cleanly in order with zero slimmer corruption.
+    cli.push({
+      'type': 'stream_event',
+      'event': {
+        'type': 'content_block_delta',
+        'index': 0,
+        'delta': {'type': 'text_delta', 'text': ' after-open'},
+      },
+    });
+    await settle();
+
+    final applied = [for (final update in wire) mirror.apply(update)];
+    expect(applied, isNotEmpty);
+    expect(applied, everyElement(isNotNull));
+    expect(
+      jsonEncode(applied.last!['items']),
+      contains('during-open-1 during-open-2 after-open'),
+    );
+  });
+
+  test(
+    'earlier does not spin in a microtask loop while a session emit is pending',
+    () async {
+      // Regression for R3QVH36T: `_flushAsync` used to call
+      // `preparing.complete()` before `await emitFuture` while leaving
+      // `_preparing` non-null until `finally`. An `earlier()` call arriving
+      // during `await emitFuture` then spun forever in
+      // `while (_preparing != null) { await _preparing; }`, starving the event
+      // loop so `emitFuture` could never finish.
+      final (a, b) = MemoryLinkConnection.pair(
+        a: LinkIdentity.generate().id,
+        b: LinkIdentity.generate().id,
+      );
+      Completer<void>? emitStarted;
+      Completer<void>? releaseEmit;
+      final gatedDesktopConn = _GateLinkConnection(
+        b,
+        onSend: (bytes) async {
+          final decoded = jsonDecode(utf8.decode(bytes));
+          if (decoded is Map &&
+              decoded['ev'] == LinkEvents.session &&
+              emitStarted != null &&
+              !emitStarted.isCompleted) {
+            emitStarted.complete();
+            await releaseEmit!.future;
+          }
+        },
+      );
+      final accepted = LinkPeer.accept(gatedDesktopConn);
+      final gatedPhone = await LinkPeer.connect(a);
+      final gatedDesktop = await accepted;
+      addTearDown(gatedPhone.close);
+      addTearDown(gatedDesktop.close);
+
+      final gatedBridge = WorkspaceBridge(
+        workspace: workspace,
+        peer: gatedDesktop,
+        device: () =>
+            const DeviceInfo(name: 'Mac', kind: 'mac', system: 'macOS'),
+        throttle: Duration.zero,
+      )..start();
+      addTearDown(gatedBridge.dispose);
+
+      // Seed enough turns so `window: 2` leaves earlier items available.
+      final session = workspace.threads.first.session;
+      for (var i = 0; i < 3; i++) {
+        session.send(ComposerMessage(text: 'turn-$i'));
+        cli.push({'type': 'result', 'is_error': false});
+        await settle();
+      }
+
+      final opened = LinkSessionUpdate.fromJson(
+        (await gatedBridge.handle(LinkMethods.open, {
+              'session': id,
+              'window': 2,
+            }))!
+            as Map<String, Object?>,
+      );
+      expect(opened.earlier, isTrue);
+
+      final emitted = <Map<String, Object?>>[];
+      final sub = gatedPhone.events
+          .where((e) => e.name == LinkEvents.session)
+          .listen((e) => emitted.add(e.data! as Map<String, Object?>));
+      addTearDown(sub.cancel);
+
+      // Hold the next session emit in flight inside `_flushAsync`.
+      emitStarted = Completer<void>();
+      releaseEmit = Completer<void>();
+      session.send(const ComposerMessage(text: 'live-turn'));
+      await emitStarted.future;
+
+      // Call `earlier` while `emitFuture` is still blocked. Must complete
+      // without waiting for `releaseEmit` or spinning the microtask queue.
+      final reply =
+          (await gatedBridge.handle(LinkMethods.earlier, {
+                'session': id,
+                'count': 2,
+              }))!
+              as Map<String, Object?>;
+      expect(reply['items'] as List, hasLength(2));
+
+      // Release the held emit and confirm subsequent deltas keep flowing.
+      releaseEmit.complete();
+      await settle();
+      expect(emitted, isNotEmpty);
+
+      cli.push({'type': 'result', 'is_error': false});
+      await settle();
+      expect(emitted.last['live'], isFalse);
+    },
+  );
+}
+
+class _GateLinkConnection implements LinkConnection {
+  _GateLinkConnection(this._inner, {required this.onSend})
+    : _incoming = _inner.incoming
+          .map((stream) => _GateLinkStream(stream, onSend: onSend))
+          .asBroadcastStream();
+
+  final LinkConnection _inner;
+  final Future<void> Function(Uint8List bytes) onSend;
+  final Stream<LinkStream> _incoming;
+
+  @override
+  String get remote => _inner.remote;
+
+  @override
+  Future<LinkStream> open() async =>
+      _GateLinkStream(await _inner.open(), onSend: onSend);
+
+  @override
+  Stream<LinkStream> get incoming => _incoming;
+
+  @override
+  Future<String> get closed => _inner.closed;
+
+  @override
+  bool get isClosed => _inner.isClosed;
+
+  @override
+  Future<LinkPath> path() => _inner.path();
+
+  @override
+  Stream<LinkPath> get paths => _inner.paths;
+
+  @override
+  void close([int code = 0]) => _inner.close(code);
+}
+
+class _GateLinkStream implements LinkStream {
+  _GateLinkStream(this._inner, {required this.onSend});
+
+  final LinkStream _inner;
+  final Future<void> Function(Uint8List bytes) onSend;
+
+  @override
+  Stream<Uint8List> get messages => _inner.messages;
+
+  @override
+  Future<void> send(Uint8List message) async {
+    await onSend(message);
+    await _inner.send(message);
+  }
+
+  @override
+  Future<void> sendRaw(Uint8List message) async {
+    await onSend(message);
+    await _inner.sendRaw(message);
+  }
+
+  @override
+  Future<void> finish() => _inner.finish();
+
+  @override
+  void reset() => _inner.reset();
 }
 
 /// A phone's end and a desktop's, connected.

@@ -1,10 +1,12 @@
-import 'package:baocode/ide/ide_quick_input.dart';
+import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/remote/open_remote.dart';
 import 'package:baocode/remote/remote_files.dart';
+import 'package:baocode/remote/remote_host_dialog.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/remote/ssh_host_settings.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -16,10 +18,13 @@ void main() {
         late SshHosts hosts;
         late SshHostSettings previous;
         late Future<List<String>> Function() previousConfigHosts;
+        late Future<List<String>> Function() previousWslHosts;
 
         setUp(() {
           previous = SshHostSettings.instance;
           previousConfigHosts = OpenRemoteFlow.defaultConfigHosts;
+          previousWslHosts = defaultWslHosts;
+          defaultWslHosts = () async => [];
           saved = SshHostSettings(secrets: MemorySecretStore());
           SshHostSettings.instance = saved;
           hosts = SshHosts();
@@ -27,19 +32,24 @@ void main() {
         tearDown(() async {
           SshHostSettings.instance = previous;
           OpenRemoteFlow.defaultConfigHosts = previousConfigHosts;
+          defaultWslHosts = previousWslHosts;
           saved.dispose();
           await hosts.closeAll();
         });
 
-        Future<IdeQuickPick> pick({
+        Future<RemoteHostPickRequest> pick({
           List<String> added = const [],
           Future<List<String>> Function()? configHosts,
+          List<String>? browsed,
         }) async {
-          final shown = <IdeQuickPick>[];
+          final shown = <RemoteHostPickRequest>[];
           if (openFile) {
             await OpenRemoteFileFlow(
               show: shown.add,
-              browse: (_) async => null,
+              browse: (request) async {
+                browsed?.add(request.host);
+                return null;
+              },
               l10n: englishLocalizations,
               onOpen: (_) {},
               added: added,
@@ -49,7 +59,10 @@ void main() {
           } else {
             await OpenRemoteFlow(
               show: shown.add,
-              browse: (_) async => null,
+              browse: (request) async {
+                browsed?.add(request.host);
+                return null;
+              },
               l10n: englishLocalizations,
               onOpen: (_) {},
               added: added,
@@ -60,13 +73,35 @@ void main() {
           return shown.single;
         }
 
-        List<String> labels(IdeQuickPick pick, [String value = '']) => [
-          for (final item
-              in pick.itemsFor!(value).whereType<IdeQuickPickItem>())
-            item.label,
+        List<String> labels(RemoteHostPickRequest request) => [
+          for (final entry in [
+            ...request.added,
+            ...request.config,
+            ...request.wsl,
+          ])
+            entry.label,
         ];
 
-        test('saved hosts precede config hosts, without duplicates', () async {
+        Future<void> showPicker(
+          WidgetTester tester,
+          RemoteHostPickRequest request,
+        ) async {
+          tester.view.physicalSize = const Size(1200, 900);
+          tester.view.devicePixelRatio = 1;
+          addTearDown(tester.view.reset);
+          await tester.pumpWidget(
+            MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: RemoteHostDialog(request: request, onClose: () {}),
+            ),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        testWidgets('saved hosts precede config hosts, without duplicates', (
+          tester,
+        ) async {
           await saved.save(const [
             SshSavedHost(host: 'saved'),
             SshSavedHost(host: 'shared'),
@@ -83,13 +118,32 @@ void main() {
             ],
           );
           expect(labels(shown), ['workspace', 'saved', 'shared', 'config']);
+          expect(shown.added.map((entry) => entry.host), ['workspace']);
+          expect(shown.config.map((entry) => entry.host), [
+            'saved',
+            'shared',
+            'config',
+          ]);
+          expect(shown.wsl, isEmpty);
+          expect(shown.knownHosts, {'workspace', 'saved', 'shared', 'config'});
+          await showPicker(tester, shown);
+          await tester.enterText(find.byType(IdeInputBox), 'saved');
+          await tester.pump();
           expect(
-            labels(shown, 'saved'),
-            isNot(contains(englishLocalizations.remoteConnectTo('saved'))),
+            find.byWidgetPredicate(
+              (widget) => widget is Text && widget.data == 'saved',
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.text(englishLocalizations.remoteConnectTo('saved')),
+            findsNothing,
           );
         });
 
-        test('saved hosts remain when SSH config cannot be read', () async {
+        testWidgets('saved hosts remain when SSH config cannot be read', (
+          tester,
+        ) async {
           await saved.save(const [
             SshSavedHost(host: 'saved'),
             SshSavedHost(host: 'saved'),
@@ -98,9 +152,13 @@ void main() {
             configHosts: () async => throw StateError('unreadable SSH config'),
           );
           expect(labels(shown), ['saved']);
+          expect(shown.config.single.address, 'saved');
+          await showPicker(tester, shown);
+          await tester.enterText(find.byType(IdeInputBox), 'me@box:2222');
+          await tester.pump();
           expect(
-            labels(shown, 'me@box:2222').first,
-            englishLocalizations.remoteConnectTo('me@box:2222'),
+            find.text(englishLocalizations.remoteConnectTo('me@box:2222')),
+            findsOneWidget,
           );
         });
 
@@ -113,21 +171,31 @@ void main() {
           },
         );
 
-        test(
+        testWidgets(
           'no saved hosts and unreadable config still allow a typed host',
-          () async {
+          (tester) async {
+            final browsed = <String>[];
             final shown = await pick(
               configHosts: () async =>
                   throw StateError('unreadable SSH config'),
+              browsed: browsed,
             );
-            expect(labels(shown), [englishLocalizations.remoteNoHosts]);
-            final item =
-                shown.itemsFor!('me@box:2222').first as IdeQuickPickItem;
+            expect(shown.isEmpty, isTrue);
+            expect(shown.knownHosts, isEmpty);
+            await showPicker(tester, shown);
             expect(
-              item.label,
+              find.text(englishLocalizations.remoteNoHosts),
+              findsOneWidget,
+            );
+            await tester.enterText(find.byType(IdeInputBox), 'me@box:2222');
+            await tester.pump();
+            final direct = find.text(
               englishLocalizations.remoteConnectTo('me@box:2222'),
             );
-            expect(item.onAccept, isNotNull);
+            expect(direct, findsOneWidget);
+            await tester.tap(direct);
+            await tester.pumpAndSettle();
+            expect(browsed, ['me@box:2222']);
           },
         );
       },

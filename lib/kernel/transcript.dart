@@ -1,9 +1,9 @@
 import 'dart:math' as math;
 
 import '../chat/chat_models.dart';
+import '../swarm/swarm_model.dart';
 import 'kernel_event.dart';
 import 'kernel_types.dart';
-import '../swarm/swarm_model.dart';
 
 /// Local copy of a kernel's conversation, changed only by applying its
 /// events. Idempotent: an event at or below [lastSeq] is ignored, items are
@@ -76,6 +76,8 @@ class Transcript {
   /// (see [TurnStarted.unprompted]).
   bool lastTurnUnprompted = false;
   bool _activeUnprompted = false;
+  String? _activeContinuesTurnId;
+  int? _activeTurnStart;
 
   /// Whether the turn under way is one the agent took up on its own.
   bool get activeTurnUnprompted => activeTurn != null && _activeUnprompted;
@@ -97,10 +99,15 @@ class Transcript {
   UsageStats? stats;
   List<KernelTask> tasks = const [];
   List<TodoEntry> todos = const [];
-  SwarmSnapshot? swarm;
 
   /// The session's goal, if it has one (or just met one).
   KernelGoal? goal;
+
+  /// The session's Antigravity native swarm, if one is active or kept.
+  SwarmSnapshot? swarm;
+
+  /// Sequence of the first swarm report, to auto-open the Swarm panel once.
+  int swarmSeq = 0;
 
   int get length => _historyCount + _items.length;
 
@@ -161,23 +168,40 @@ class Transcript {
     if (event.seq <= lastSeq) return false;
     lastSeq = event.seq;
     switch (event) {
-      case TurnStarted(:final turnId, :final unprompted):
+      case TurnStarted(
+        :final turnId,
+        :final unprompted,
+        :final continuesTurnId,
+      ):
         if (_endedTurns.contains(turnId)) return false;
         activeTurn = turnId;
         turnStartedAt = DateTime.now();
         _activeUnprompted = unprompted;
+        _activeContinuesTurnId = continuesTurnId;
+        _activeTurnStart = _items.length;
         output = null;
+        if (continuesTurnId != null) {
+          _clearFinalReplies(continuesTurnId);
+        }
       case TurnEnded(
         :final turnId,
         :final interrupted,
         :final worked,
         :final usage,
+        :final finishedAt,
       ):
         if (!_endedTurns.add(turnId)) return false;
-        lastTurnUnprompted = activeTurn == turnId && _activeUnprompted;
+        final unprompted = activeTurn == turnId && _activeUnprompted;
+        final continuesTurnId = activeTurn == turnId
+            ? _activeContinuesTurnId
+            : null;
+        final turnStart = activeTurn == turnId ? _activeTurnStart : null;
+        lastTurnUnprompted = unprompted;
         if (activeTurn == turnId) {
           activeTurn = null;
           turnStartedAt = null;
+          _activeContinuesTurnId = null;
+          _activeTurnStart = null;
         }
         activity = null;
         output = null;
@@ -185,8 +209,18 @@ class Transcript {
         lastTurnInterrupted = interrupted;
         _pending.clear();
         _settleStreaming();
-        if (worked != null) {
-          _timeTurn(turnId, worked, usage, stopped: interrupted);
+        if (!interrupted) _markFinalReply(floor: turnStart ?? 0);
+        if (worked != null || finishedAt != null || usage != null) {
+          _timeTurn(
+            continuesTurnId ?? turnId,
+            worked,
+            usage,
+            stopped: interrupted,
+            finishedAt: finishedAt,
+            unprompted: unprompted,
+            turnStart: turnStart,
+            accumulate: continuesTurnId != null,
+          );
         }
       case ItemUpserted(
         :final id,
@@ -236,10 +270,11 @@ class Transcript {
         todos = reported;
       case GoalReported(goal: final reported):
         goal = reported;
+      case SwarmReported(swarm: final reported):
+        if (swarm == null && reported != null) swarmSeq = event.seq;
+        swarm = reported;
       case StatsReported(stats: final reported):
         stats = reported;
-      case SwarmReported(swarm: final reported):
-        swarm = reported;
       // The session's, not the conversation's (see ChatSession.takeRenamed).
       case KernelInfoChanged() || SessionRenamed():
         return false;
@@ -268,6 +303,7 @@ class Transcript {
             usage: taken.usage,
             stopped: taken.stopped,
             sentAt: sent,
+            finishedAt: taken.finishedAt,
             fromAgent: taken.fromAgent,
             fromSession: taken.fromSession,
           ),
@@ -303,6 +339,9 @@ class Transcript {
     ];
     if (fresh.isEmpty) return false;
     prepended += fresh.length;
+    if (_activeTurnStart != null) {
+      _activeTurnStart = _activeTurnStart! + fresh.length;
+    }
     _ids.insertAll(0, [for (final (id, _) in fresh) id]);
     _items.insertAll(0, [for (final (_, item) in fresh) item]);
     for (var i = 0; i < _ids.length; i++) {
@@ -357,6 +396,7 @@ class Transcript {
           seconds: seconds,
           startedAt: startedAt,
         ),
+      final AssistantTextItem text => text.copyWith(raw: merged),
       _ => AssistantTextItem(merged),
     };
     return true;
@@ -374,20 +414,87 @@ class Transcript {
     null => null,
   };
 
+  void _clearFinalReplies(String continuesTurnId) {
+    final start = _indexOf[continuesTurnId];
+    if (start == null) return;
+    for (var i = start + 1; i < _items.length; i++) {
+      if (_items[i] case final AssistantTextItem text when text.finalReply) {
+        _items[i] = text.copyWith(finalReply: false);
+      }
+    }
+  }
+
   void _timeTurn(
     String id,
-    Duration worked,
+    Duration? worked,
     TurnUsage? usage, {
     required bool stopped,
+    DateTime? finishedAt,
+    bool unprompted = false,
+    int? turnStart,
+    bool accumulate = false,
   }) {
     final index = _indexOf[id];
-    if (index == null) return;
-    if (_items[index] case final UserMessageItem message) {
-      _items[index] = message.copyWith(
-        worked: worked,
-        usage: usage,
-        stopped: stopped,
-      );
+    if (index != null) {
+      if (_items[index] case final UserMessageItem message) {
+        _items[index] = message.copyWith(
+          worked: accumulate
+              ? (message.worked == null && worked == null
+                    ? null
+                    : (message.worked ?? Duration.zero) +
+                          (worked ?? Duration.zero))
+              : worked,
+          usage: accumulate ? TurnUsage.merge(message.usage, usage) : usage,
+          stopped: stopped,
+          finishedAt: finishedAt ?? (accumulate ? message.finishedAt : null),
+        );
+      }
+      return;
+    }
+    if (!unprompted) return;
+    final floor = turnStart ?? 0;
+    for (var i = _items.length - 1; i >= floor; i--) {
+      switch (_items[i]) {
+        case UserMessageItem(queued: true) ||
+            KernelSwitchItem() ||
+            NoticeItem(kind: NoticeKind.compaction) ||
+            ThinkingItem():
+          continue;
+        case final AssistantTextItem text:
+          _items[i] = text.copyWith(
+            worked: worked,
+            usage: usage,
+            at: text.at ?? finishedAt,
+          );
+          return;
+        default:
+          return;
+      }
+    }
+  }
+
+  /// Marks the trailing assistant prose of a turn that finished normally as a
+  /// completed reply, so later unprompted work (such as a queued teammate
+  /// message) does not fold it back into the turn's work.
+  void _markFinalReply({int floor = 0}) {
+    var i = _items.length - 1;
+    while (i >= floor &&
+        (_items[i] is UserMessageItem &&
+                (_items[i] as UserMessageItem).queued ||
+            _items[i] is KernelSwitchItem ||
+            _items[i] is NoticeItem &&
+                (_items[i] as NoticeItem).kind == NoticeKind.compaction)) {
+      i--;
+    }
+    for (; i >= floor; i--) {
+      switch (_items[i]) {
+        case final AssistantTextItem text when !text.finalReply:
+          _items[i] = text.copyWith(finalReply: true);
+        case AssistantTextItem() || ThinkingItem():
+          continue;
+        default:
+          return;
+      }
     }
   }
 
@@ -431,6 +538,9 @@ class Transcript {
       }
       _items.removeRange(from, _items.length);
       _ids.removeRange(from, _ids.length);
+    }
+    if (_activeTurnStart case final start? when start > _items.length) {
+      _activeTurnStart = _items.length;
     }
     _streaming.removeWhere((id) => !_indexOf.containsKey(id));
     _pending.clear();

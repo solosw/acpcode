@@ -220,6 +220,10 @@ void main() {
       expect(await askClaudeHaiku('Be brief.', 'hi'), 'Short answer');
       expect(api.model.requests.map((r) => r.body['model']).toSet(), {'small'});
       expect(api.headers.map((h) => h['x-api-key']).toSet(), {'sk-up'});
+      // Auxiliary calls must not inject commit/PR attribution reminders (#765).
+      final payload = jsonEncode([for (final r in api.model.requests) r.body]);
+      expect(payload, isNot(contains('Co-Authored-By')));
+      expect(payload, isNot(contains('Generated with')));
     }, timeout: const Timeout(Duration(minutes: 1)));
   });
 
@@ -629,7 +633,20 @@ class _FakeAgyRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async {}
 
   @override
-  Future<List<AgyModel>> models() async => const [];
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async =>
+      AgyQuota(groups: const [], fetchedAt: DateTime.now());
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}

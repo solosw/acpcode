@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
+import '../platform/event_log.dart';
 import '../workspace/workspace.dart';
 import 'link_platform.dart';
 import 'link_quota.dart';
@@ -228,6 +229,7 @@ class LinkHost extends ChangeNotifier {
     this.pathSettle = const Duration(seconds: 15),
     this.relayFailover = const Duration(seconds: 5),
     this.relayRecheck = const Duration(minutes: 2),
+    this.relayHeal = const Duration(seconds: 30),
   }) : platform = platform ?? LinkPlatform.current(),
        screenHost = screenHost ?? ScreenHostService(),
        _ownsScreenHost = screenHost == null {
@@ -273,6 +275,11 @@ class LinkHost extends ChangeNotifier {
   /// again, and, while it is out of reach, the others.
   final Duration relayRecheck;
 
+  /// How long the relay may stay disconnected (when there is no secondary
+  /// pinned relay to fail over to) before probing and rebinding a wedged
+  /// endpoint (e.g. after sleep/wake or VPN/TUN changes).
+  final Duration relayHeal;
+
   bool get supported => platform != null;
 
   late LinkIdentity _identity;
@@ -306,6 +313,12 @@ class LinkHost extends ChangeNotifier {
   /// (requires [allowScreenView]).
   bool get allowScreenControl => _allowScreenView && _allowScreenControl;
 
+  bool _autoVirtualDisplay = true;
+
+  /// Automatically enable an installed Windows virtual display when a remote
+  /// screen request finds 0 displays and disable it once the session ends.
+  bool get autoVirtualDisplay => _autoVirtualDisplay;
+
   /// Advertised on the LAN now.
   bool get advertised => _advertised != null;
 
@@ -328,6 +341,12 @@ class LinkHost extends ChangeNotifier {
   bool _recheckDown = false;
   bool _rechecking = false;
 
+  /// Self-healing timer for auto mode or single-relay pinned mode when the
+  /// endpoint loses its relay connection while the relay itself is reachable.
+  Timer? _healTimer;
+  bool _healing = false;
+  int _healStep = 0;
+
   int _linkPort = defaultLinkPort;
 
   /// The UDP port this computer takes for the link, told to phones while
@@ -336,6 +355,36 @@ class LinkHost extends ChangeNotifier {
 
   /// A port a phone may be told: not one of the well-known ones.
   static bool validLinkPort(int port) => port >= 1024 && port <= 65535;
+
+  bool _portmap = true;
+
+  /// Automatic port mapping on the router (UPnP / NAT-PMP / PCP).
+  bool get portmap => _portmap;
+
+  PublicAddress? _publicAddress;
+
+  /// Optional user-configured public address or DDNS domain (with optional port).
+  String? get publicAddress => _publicAddress?.toString();
+
+  /// [publicAddress] with [linkPort] filled in when no port was given.
+  String? get effectivePublicAddress =>
+      _publicAddress?.withDefaultPort(_linkPort);
+
+  /// Literal external socket addresses passed to iroh's `external_addr`.
+  List<String> get _externalAddrs => switch (_publicAddress) {
+    final addr? when addr.isIp => [addr.withDefaultPort(_linkPort)],
+    _ => const [],
+  };
+
+  /// Public / manual direct addresses shown in settings and advertised to phones.
+  List<String> get directAddresses {
+    final manual = effectivePublicAddress;
+    return {
+      ?manual,
+      for (final addr in _info?.addrs ?? const <String>[])
+        if (!isLanAddress(addr)) addr,
+    }.toList();
+  }
 
   /// The relays kept to; while [relayMode] is pinned, those listed, in
   /// order.
@@ -433,19 +482,26 @@ class LinkHost extends ChangeNotifier {
     _allowScreenView = json['allowScreenView'] == true;
     _allowScreenControl =
         _allowScreenView && json['allowScreenControl'] == true;
+    _autoVirtualDisplay = json['autoVirtualDisplay'] != false;
     screenHost.configure(
       allowView: _allowScreenView,
       allowControl: _allowScreenControl,
+      autoVirtualDisplay: _autoVirtualDisplay,
     );
     if (_allowScreenView) {
       unawaited(screenHost.refreshPermissions());
     }
+    unawaited(screenHost.refreshVirtualDisplayStatus());
     _pinnedRelays = _relayList(json['pinnedRelays']);
     if (_pinnedRelays.isEmpty && json['pinnedRelay'] is String) {
       _pinnedRelays = _relayList([json['pinnedRelay']]);
     }
     if (json['linkPort'] case final int port when validLinkPort(port)) {
       _linkPort = port;
+    }
+    _portmap = json['portmap'] != false;
+    if (json['publicAddress'] case final String text) {
+      _publicAddress = PublicAddress.parse(text);
     }
     _relayMode =
         LinkRelayMode.values.asNameMap()[json['relayMode']] ??
@@ -502,11 +558,14 @@ class LinkHost extends ChangeNotifier {
     'discoverable': _discoverable,
     'allowScreenView': _allowScreenView,
     'allowScreenControl': allowScreenControl,
+    'autoVirtualDisplay': _autoVirtualDisplay,
     'relayMode': _relayMode.name,
     if (_pinnedRelays.isNotEmpty) 'pinnedRelays': _pinnedRelays,
     // For a version before there were more than one.
     'pinnedRelay': ?_pinnedRelays.firstOrNull,
     'linkPort': _linkPort,
+    'portmap': _portmap,
+    if (_publicAddress != null) 'publicAddress': _publicAddress.toString(),
     'phones': [for (final phone in _phones.values) phone.toJson()],
     if (_legacy.isNotEmpty)
       'legacyPhones': [for (final phone in _legacy) phone.toJson()],
@@ -664,6 +723,14 @@ class LinkHost extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setAutoVirtualDisplay(bool enabled) {
+    if (!_loaded || enabled == _autoVirtualDisplay) return;
+    _autoVirtualDisplay = enabled;
+    screenHost.configure(autoVirtualDisplay: _autoVirtualDisplay);
+    unawaited(_save());
+    notifyListeners();
+  }
+
   void _onScreenHostChanged() {
     if (!_disposed) notifyListeners();
   }
@@ -707,6 +774,37 @@ class LinkHost extends ChangeNotifier {
     return true;
   }
 
+  /// Enables or disables automatic router port mapping (UPnP / NAT-PMP / PCP).
+  Future<void> setPortmap(bool enabled) async {
+    if (!_loaded || enabled == _portmap) return;
+    await _relaysChanging(() => _portmap = enabled, always: true);
+  }
+
+  /// Sets or clears the optional public address / DDNS domain (`IPv4[:port]`,
+  /// `[IPv6]:port`, `IPv6`, or `domain[:port]`). Empty or null clears it.
+  /// Returns false without changing anything if invalid.
+  Future<bool> setPublicAddress(String? text) async {
+    final trimmed = text?.trim() ?? '';
+    final PublicAddress? parsed;
+    if (trimmed.isEmpty) {
+      parsed = null;
+    } else {
+      parsed = PublicAddress.parse(trimmed);
+      if (parsed == null) return false;
+    }
+    if (!_loaded || parsed == _publicAddress) return true;
+    final beforeExternal = _externalAddrs;
+    _publicAddress = parsed;
+    final afterExternal = _externalAddrs;
+    unawaited(_save());
+    notifyListeners();
+    if (_enabled && !listEquals(beforeExternal, afterExternal)) {
+      await _stop();
+      await _start();
+    }
+    return true;
+  }
+
   /// Makes [change] to the link's settings, kept; on the network again
   /// when the relay bound to changed, or with [always]. The relays listed
   /// changed, the first is kept to again.
@@ -720,6 +818,7 @@ class LinkHost extends ChangeNotifier {
     if (!listEquals(before, relays)) {
       _active = 0;
       _turnedAway.clear();
+      _healStep = 0;
     }
     unawaited(_save());
     notifyListeners();
@@ -736,13 +835,17 @@ class LinkHost extends ChangeNotifier {
   /// not kept to; never with one alone, or none listed.
   void _scheduleRecheck() {
     final relay = activeRelay;
-    if (relay == null ||
-        relays.length < 2 ||
-        _status != LinkHostStatus.listening ||
-        _disposed) {
+    if (_status != LinkHostStatus.listening || _disposed) {
       _cancelRecheck();
+      _cancelHeal();
       return;
     }
+    if (relay == null || relays.length < 2) {
+      _cancelRecheck();
+      _scheduleHeal();
+      return;
+    }
+    _cancelHeal();
     if (_info?.denied != null) _turnedAway.add(relay);
     final down = _down(relay);
     if (!down && _active == 0) {
@@ -752,6 +855,83 @@ class LinkHost extends ChangeNotifier {
     // Already looked at for this; out of reach, sooner than to go back.
     if (_recheck != null && (!down || _recheckDown)) return;
     _recheckIn(down ? relayFailover : relayRecheck, down: down);
+  }
+
+  /// Schedules a relay health probe when in auto mode (or single-relay pinned
+  /// mode) and the endpoint is not connected to its home relay.
+  void _scheduleHeal() {
+    if (_relayMode == LinkRelayMode.direct ||
+        relays.isEmpty ||
+        _status != LinkHostStatus.listening ||
+        _disposed) {
+      _cancelHeal();
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      _cancelHeal();
+      return;
+    }
+    if (_info?.denied != null) {
+      _cancelHeal();
+      return;
+    }
+    if (_healTimer != null || _healing) return;
+    final wait = relayHeal * (1 << _healStep.clamp(0, 2));
+    _healTimer = Timer(wait, () {
+      _healTimer = null;
+      unawaited(_healRelay());
+    });
+  }
+
+  void _cancelHeal() {
+    _healTimer?.cancel();
+    _healTimer = null;
+  }
+
+  Future<void> _healRelay() async {
+    final platform = this.platform;
+    if (platform == null ||
+        _healing ||
+        _disposed ||
+        !_enabled ||
+        _status != LinkHostStatus.listening ||
+        _relayMode == LinkRelayMode.direct) {
+      return;
+    }
+    if (_info?.online == true) {
+      _healStep = 0;
+      return;
+    }
+    final list = relays;
+    if (list.isEmpty) return;
+    _healing = true;
+    try {
+      var reachable = false;
+      for (final url in list) {
+        if (await platform.probeRelay(url)) {
+          reachable = true;
+          break;
+        }
+      }
+      if (_disposed ||
+          !_enabled ||
+          _status != LinkHostStatus.listening ||
+          _info?.online == true) {
+        return;
+      }
+      _healStep = (_healStep + 1).clamp(0, 2);
+      if (reachable) {
+        appEvent('link', 'relay offline while reachable; rebinding endpoint');
+        debugPrint('link: relay offline while reachable, rebinding endpoint');
+        await _stop();
+        if (_enabled && !_disposed) await _start();
+        return;
+      }
+    } finally {
+      _healing = false;
+    }
+    _scheduleHeal();
   }
 
   /// [relay], the one kept to, cannot be kept to now.
@@ -835,6 +1015,8 @@ class LinkHost extends ChangeNotifier {
         port: _linkPort,
         // Direct-only: phones were told this port, so there is no other.
         strictPort: _relayMode == LinkRelayMode.direct,
+        portmap: _portmap,
+        externalAddrs: _externalAddrs,
       );
       if (!_enabled || _disposed) {
         await node.close();
@@ -863,6 +1045,7 @@ class LinkHost extends ChangeNotifier {
     final node = _node;
     _node = null;
     _cancelRecheck();
+    _cancelHeal();
     await _accepting?.cancel();
     _accepting = null;
     await _watching?.cancel();
@@ -900,12 +1083,29 @@ class LinkHost extends ChangeNotifier {
       : {...?_info?.relays, ...relays}.toList();
 
   /// The addresses to tell a phone: on the LAN first, a few at most (the
-  /// QR code stays easy to scan).
+  /// QR code stays easy to scan), reserving room for manual and public
+  /// addresses so virtual interfaces cannot crowd them out.
   List<String> get _tellAddrs {
-    final addrs = [...?_info?.addrs];
-    final lan = addrs.where(isLanAddress);
-    final other = addrs.where((addr) => !isLanAddress(addr));
-    return [...lan, ...other].take(8).toList();
+    const limit = 8;
+    final manual = effectivePublicAddress;
+    final discovered = _info?.addrs ?? const <String>[];
+    final lan = <String>[];
+    final publicAddrs = <String>[?manual];
+    for (final addr in discovered) {
+      if (addr == manual) continue;
+      if (isLanAddress(addr)) {
+        if (!lan.contains(addr)) lan.add(addr);
+      } else {
+        if (!publicAddrs.contains(addr)) publicAddrs.add(addr);
+      }
+    }
+    if (lan.length + publicAddrs.length <= limit) {
+      return [...lan, ...publicAddrs];
+    }
+    final reservedPublic = publicAddrs.length.clamp(0, limit ~/ 2);
+    final lanCount = lan.length.clamp(0, limit - reservedPublic);
+    final publicCount = (limit - lanCount).clamp(0, publicAddrs.length);
+    return [...lan.take(lanCount), ...publicAddrs.take(publicCount)];
   }
 
   DeviceInfo _deviceInfo() =>

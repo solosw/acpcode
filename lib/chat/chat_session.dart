@@ -15,6 +15,7 @@ import '../kernel/transcript.dart';
 import '../swarm/swarm_model.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
+import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
@@ -165,7 +166,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       usage: usage ?? (historyCount > 0 ? MockConversation.usage : null),
       queuedInPlace: _queuedInPlace,
     );
+    if (AutoKeepChangesSetting.current()) {
+      _keptSeq = _transcript.lastSeq;
+    }
     draft.addListener(_draftChanged);
+    AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
     _connect(kernel ?? this.kernels.first);
   }
 
@@ -200,8 +205,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   StreamSubscription<KernelEvent>? _subscription;
   late Transcript _transcript;
 
-  SwarmSnapshot? get swarm => _transcript.swarm;
-
   /// Changes reported at or below this sequence were kept.
   int _keptSeq = -1;
 
@@ -222,12 +225,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void _apply(KernelEvent event) {
-    if (event case SessionRenamed(:final title)) {
-      _renamed = title;
+    if (event case SessionRenamed(:final title, :final automatic)) {
+      if (!automatic || _renamed == null || _renamed!.automatic) {
+        _renamed = (title: title, automatic: automatic);
+      }
       notifyListeners();
       return;
     }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
+      if (AutoKeepChangesSetting.current()) {
+        _keptSeq = _transcript.lastSeq;
+        _keptPaths.clear();
+      }
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
@@ -304,6 +313,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
           review.reportEdit(edit);
         }
         _pendingReviewEdits.clear();
+        if (AutoKeepChangesSetting.current() && review.changes.isNotEmpty) {
+          unawaited(review.keepAll());
+        }
         notifyListeners();
         return review;
       },
@@ -391,7 +403,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   KernelDescriptor get kernel => _kernel.descriptor;
 
-  KernelHealth get health => _kernel.health;
+  KernelHealth get health => switch (healthAs) {
+    final healthAs? => healthAs(_kernel.health),
+    null => _kernel.health,
+  };
+
+  /// What its kernel's health shows as, where more is known than the
+  /// kernel does: the welcome demo plays on no model, and tells the user
+  /// they have none all the same.
+  KernelHealth Function(KernelHealth health)? healthAs;
 
   /// Whether the conversation it continues is still being read.
   bool get loadingHistory => switch (_kernel) {
@@ -611,15 +631,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Cost and account limits; null when the kernel does not report them.
   UsageStats? get stats => switch (_kernel) {
     final ReportsUsage kernel =>
-      _transcript.stats ?? UsageStats(limits: kernel.accountLimits),
+      _transcript.stats ??
+          UsageStats(
+            limits: kernel.accountLimits,
+            account: kernel.usageAccount,
+          ),
     _ => null,
   };
 
   /// Asks for the account's limits now (see [ReportsUsage.refreshUsage]);
   /// done once they came.
-  Future<void> refreshUsage() async {
+  Future<void> refreshUsage({bool force = false}) async {
     if (_kernel case final ReportsUsage kernel) {
-      await kernel.refreshUsage();
+      await kernel.refreshUsage(force: force);
     }
   }
 
@@ -660,15 +684,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return _lastSuggestions;
   }
 
-  /// The suggestions of the agent's last text, if its turn ended with it:
-  /// none once the user has written since.
+  /// The suggestions of the agent's last reply in the current turn: none
+  /// once the user has written since. Falls back across earlier text items in
+  /// the same turn if the agent appended a trailing note after writing them.
   List<String> get _lastSuggestions {
     for (var i = _transcript.length - 1; i >= 0; i--) {
       switch (_transcript.itemAt(i)) {
         case UserMessageItem():
           return const [];
         case final AssistantTextItem text:
-          return text.suggestions;
+          if (text.suggestions.isNotEmpty) return text.suggestions;
         default:
       }
     }
@@ -785,6 +810,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The plan the agent last wrote this run, and the sequence it was
   /// reported at: higher each time it writes it again.
   ({String path, int seq})? get plan => _transcript.plan;
+
+  /// The session's Antigravity native swarm snapshot, if any.
+  SwarmSnapshot? get swarm => _swarmOverride ?? _transcript.swarm;
+
+  /// Sequence when the swarm first appeared, for opening the Swarm panel once.
+  int get swarmSeq => _swarmOverrideSeq ?? _transcript.swarmSeq;
+
+  SwarmSnapshot? _swarmOverride;
+  int? _swarmOverrideSeq;
+
+  /// Sets a mock or synthetic swarm snapshot (for widget & screenshot tests).
+  @visibleForTesting
+  void setSwarmForTest(SwarmSnapshot? snapshot) {
+    _swarmOverride = snapshot;
+    _swarmOverrideSeq = snapshot == null ? null : (_swarmOverrideSeq ?? 0) + 1;
+    notifyListeners();
+  }
 
   /// The plan put to the user for them to start (see [startPlan]): the
   /// last round's, until a message is sent after it.
@@ -930,9 +972,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   final Set<String> _clearedTasks = {};
 
   void stopTask(KernelTask task) {
-    if (task.canStop && _kernel is RunsBackgroundTasks) {
-      (_kernel as RunsBackgroundTasks).stopTask(task.id);
-    }
+    if (!canStopTask(task)) return;
+    if (_kernel case final RunsBackgroundTasks kernel) kernel.stopTask(task.id);
   }
 
   /// Takes [tasks] that have ended (done, failed, stopped) off
@@ -1041,10 +1082,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
   /// runs as a task the kernel can stop.
   VoidCallback? stopOf(String? id) => switch (_runningTask(id)) {
-    final task? when task.canStop && _kernel is RunsBackgroundTasks =>
+    final task? when _kernel is RunsBackgroundTasks && canStopTask(task) =>
       () => stopTask(task),
     _ => null,
   };
+
+  /// Whether [task] can be stopped directly by the user from the UI.
+  bool canStopTask(KernelTask task) => task.stoppable;
 
   KernelTask? _runningTask(String? toolUseId) => toolUseId == null
       ? null
@@ -1167,9 +1211,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (cwd == null) return path;
     final paths = RemoteLocation.pathsOf(cwd);
     path = nativePath(path, paths);
-    return paths.isAbsolute(path)
-        ? path
-        : paths.join(RemoteLocation.pathOf(cwd), path);
+    return paths.normalize(
+      paths.isAbsolute(path)
+          ? path
+          : paths.join(RemoteLocation.pathOf(cwd), path),
+    );
   }
 
   Iterable<({int seq, FileChange change, String? turnId})> get _pendingEdits {
@@ -1181,12 +1227,24 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     );
   }
 
+  void _autoKeepChanged() {
+    if (_disposed || !AutoKeepChangesSetting.current()) return;
+    keepAllChanges();
+  }
+
   void keepAllChanges() {
     _keptSeq = _transcript.lastSeq;
     _keptPaths.clear();
     if (_activeReview case final review?) unawaited(review.keepAll());
     _cache.clear();
     notifyListeners();
+  }
+
+  /// Keeps all current changes and enables [AutoKeepChangesSetting] so future
+  /// edits are accepted automatically without holding them for review.
+  void keepAllChangesPermanently() {
+    keepAllChanges();
+    AutoKeepChangesSetting.write?.call(true);
   }
 
   /// Keeps the changes to [changes]' files: they are no longer listed.
@@ -1330,8 +1388,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// there is one; the agent is told of it as it changes. [from], where
   /// the user wrote it (null for what the app sends): the agent is told as
   /// that changes ([UserPlace]). [notes] go to the agent with it, not
-  /// shown (each a `<system-reminder>`). [fromDraft] restores the composer
-  /// draft’s queue position when it was opened with [editQueued].
+  /// shown (each a `<system-reminder>`).
   String? send(
     ComposerMessage message, {
     bool now = false,
@@ -1341,17 +1398,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
   }) {
     if (message.isEmpty || !canSend) return null;
-    if (_kernel is AcpKernel && message.text.trim().startsWith('/')) {
-      final parts = message.text.trim().split(RegExp(r'\s+'));
-      (_kernel as AcpKernel).runCommand(
-        parts.first.substring(1),
-        parts.length > 1 ? parts.skip(1).join(' ') : '',
-        now,
-      );
-      return null;
-    }
     int? targetIndex;
-    if (fromDraft && _editBeforeIds != null) {
+    final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
+    if (!isAgentMessage && _editBeforeIds != null) {
       final before = _editBeforeIds!;
       _editBeforeIds = null;
       if (!now) {
@@ -1583,11 +1632,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_kernel case final RenamesSession kernel) kernel.rename(title);
   }
 
-  String? _renamed;
+  ({String title, bool automatic})? _renamed;
 
   /// The name it was last given in the agent itself (Claude Code's
-  /// `/rename`), once: null after.
-  String? takeRenamed() {
+  /// `/rename`, or a backend's automatic title), once: null after.
+  ({String title, bool automatic})? takeRenamed() {
     final renamed = _renamed;
     _renamed = null;
     return renamed;
@@ -1603,6 +1652,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _disposed = true;
     draft.removeListener(_draftChanged);
     if (!_reviewClosed.isCompleted) _reviewClosed.complete();
+    AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
     _quietTimer?.cancel();
     _reviewScanTimer?.cancel();
     _pendingReviewEdits.clear();

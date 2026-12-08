@@ -219,6 +219,7 @@ class AppSettings {
         return SshSettingsPage(
           workspace: workspace,
           savedHosts: SshHostSettings.instance,
+          settings: files?.settings,
         );
       case SettingsSection.mobile:
         return switch (link) {

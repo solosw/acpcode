@@ -3,6 +3,7 @@ import 'package:bao_remote/client.dart'
 import 'package:flutter/material.dart';
 
 import '../chat/panels/health_banner.dart';
+import '../chat/panels/panel_card.dart' show DockRadius;
 import '../ide/ide_status_bar.dart';
 import '../kernel/claude_code/claude_install_progress.dart';
 import '../kernel/kernel_types.dart';
@@ -67,6 +68,23 @@ class SshStatusIndicator implements IdeRemoteIndicator {
         tooltip: tooltip(
           l10n.remoteUploadingAcp(upload.agent, name, upload.percent),
         ),
+        onTapRect: onChoose,
+      );
+    }
+    if (host.installingAgy case final installing?
+        when host.state == SshHostState.connected) {
+      return IdeStatusBarItem(
+        switch (installing.fraction) {
+          final fraction? => l10n.remoteStatusInstallingAgy(
+            kind,
+            name,
+            (fraction * 100).round(),
+          ),
+          // Its size not known yet: no 0% for what is under way.
+          null => l10n.remoteStatusInstallingAgyUnsized(kind, name),
+        },
+        icon: Codicons.sync,
+        tooltip: tooltip(agyInstallText(l10n, name, installing)),
         onTapRect: onChoose,
       );
     }
@@ -155,8 +173,26 @@ String claudeInstallText(
       : l10n.remoteInstallingClaudeProgress(host, percent);
 }
 
-/// Over the composer while Claude Code is being installed or an ACP
-/// package is being copied to the project's host. Nothing otherwise.
+/// What installing Antigravity CLI on [host] is doing, for the user.
+String agyInstallText(
+  AppLocalizations l10n,
+  String host,
+  ClaudeInstallProgress progress,
+) {
+  host = RemoteLocation.hostName(host);
+  final percent = switch (progress.fraction) {
+    final fraction? => (fraction * 100).round(),
+    null => null,
+  };
+  if (percent == null) return l10n.remoteInstallingAgy(host);
+  return progress.uploading
+      ? l10n.remoteUploadingAgy(host, percent)
+      : l10n.remoteInstallingAgyProgress(host, percent);
+}
+
+/// Over the composer while Claude Code or Antigravity CLI is being installed
+/// for the agent to start: on a remote project's host, or downloaded for this
+/// machine (see LocalClaude). Nothing otherwise.
 class AgentInstallBanner extends StatelessWidget {
   const AgentInstallBanner({
     super.key,
@@ -198,7 +234,8 @@ class AgentInstallBanner extends StatelessWidget {
       listenable: host,
       builder: (context, _) {
         final claude = host.installingClaude;
-        if (claude == null && host.acpUploads.isEmpty) {
+        final agy = host.installingAgy;
+        if (claude == null && agy == null && host.acpUploads.isEmpty) {
           return const SizedBox.shrink();
         }
         return Column(
@@ -208,6 +245,11 @@ class AgentInstallBanner extends StatelessWidget {
               _InstallCard(
                 text: claudeInstallText(context.l10n, name, claude),
                 fraction: claude.fraction,
+              ),
+            if (agy != null)
+              _InstallCard(
+                text: agyInstallText(context.l10n, name, agy),
+                fraction: agy.fraction,
               ),
             for (final upload in host.acpUploads)
               _InstallCard(
@@ -236,10 +278,10 @@ class _InstallCard extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(12, 9, 12, 10),
+        padding: const EdgeInsets.fromLTRB(14, 10, 14, 11),
         decoration: BoxDecoration(
           color: themeColors['editorWidget.background'],
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: BorderRadius.circular(DockRadius.interactive),
           border: Border.all(color: themeColors['editorWidget.border']),
         ),
         child: Column(
@@ -333,6 +375,9 @@ class SshHostBanner extends StatelessWidget {
           SshFailure.authentication
               when message == SshLauncher.cancelledMessage =>
             l10n.remoteFailCancelled,
+          SshFailure.authentication
+              when message == SshLauncher.interactionRequiredMessage =>
+            l10n.remoteFailSignInRequired,
           // Its own says what to do on an ssh too old to ask.
           SshFailure.authentication when !message.contains('OpenSSH 8.4') =>
             l10n.remoteFailAuth,

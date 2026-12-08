@@ -2310,6 +2310,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agentImageUntitled => 'Image';
 
   @override
+  String get welcomeDemoTitle => 'Demo: a rate limiter, compared and rewritten';
+
+  @override
+  String get welcomeDemoNoModel =>
+      'This is a demo. To start a real conversation, set up a model of your own.';
+
+  @override
   String get chatTitleSummarize => 'Summarize into a new title';
 
   @override
@@ -2482,33 +2489,6 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String get sidebarDeleteAgentTitle => 'Delete agent?';
-
-  @override
-  String sidebarDeleteAgentMessage(String title) {
-    return '“$title” and its conversation will be removed.';
-  }
-
-  @override
-  String get sidebarDeleteAgentsTitle => 'Delete agents?';
-
-  @override
-  String sidebarDeleteAgentsMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'The $count agents and their conversations will be deleted',
-      one: 'The agent and its conversation will be deleted',
-    );
-    return '$_temp0, from their kernels too. This cannot be undone.';
-  }
-
-  @override
-  String sidebarDeleteAgentMessageKernel(String title, String kernel) {
-    return '“$title” and its conversation will be deleted, from $kernel too. This cannot be undone.';
-  }
-
-  @override
   String get sidebarSearchAgents => 'Search agents…';
 
   @override
@@ -2586,7 +2566,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String sidebarDeleteCount(int count) {
-    return 'Delete $count Agents…';
+    return 'Delete $count Agents';
   }
 
   @override
@@ -2602,17 +2582,6 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarDetachAside => 'Detach from Conversation';
-
-  @override
-  String sidebarDeleteAsidesToo(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: 'Its $count /btw conversations are deleted with it.',
-      one: 'Its /btw conversation is deleted with it.',
-    );
-    return '$_temp0';
-  }
 
   @override
   String get btwCommandDetail =>
@@ -2665,25 +2634,36 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarUnarchiveAll => 'Unarchive All';
 
   @override
-  String get sidebarDeleteArchived => 'Delete All Archived…';
-
-  @override
-  String get sidebarDeleteArchivedTitle => 'Delete archived agents?';
-
-  @override
-  String sidebarDeleteArchivedMessage(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other:
-          'The $count archived agents and their conversations will be deleted',
-      one: 'The archived agent and its conversation will be deleted',
-    );
-    return '$_temp0, from their kernels too. This cannot be undone.';
-  }
+  String get sidebarDeleteArchived => 'Delete All Archived';
 
   @override
   String get sidebarRemoveFromList => 'Remove from List';
+
+  @override
+  String sidebarAgentDeleted(String title) {
+    return 'Deleted “$title”';
+  }
+
+  @override
+  String sidebarAgentsDeleted(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Deleted $count agents',
+      one: 'Deleted 1 agent',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String sidebarProjectRemoved(String name) {
+    return 'Removed “$name” from the list';
+  }
+
+  @override
+  String sidebarWorkspaceDeleted(String name) {
+    return 'Deleted workspace “$name”';
+  }
 
   @override
   String get sidebarDropToPin => 'Drop here to pin';
@@ -3005,6 +2985,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todoAllDone => 'All done';
 
   @override
+  String get todoBoardExpand => 'Show the plan';
+
+  @override
+  String get todoBoardCollapse => 'Hide the plan';
+
+  @override
   String get todoNone => 'List empty';
 
   @override
@@ -3083,6 +3069,110 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolProposedGoal => 'Proposed a goal';
 
   @override
+  String get toolReadingOutput => 'Reading output';
+
+  @override
+  String get toolReadOutput => 'Read output';
+
+  @override
+  String get toolStopping => 'Stopping';
+
+  @override
+  String get toolStopped => 'Stopped';
+
+  @override
+  String get toolListingTasks => 'Listing background tasks';
+
+  @override
+  String get toolListedTasks => 'Listed background tasks';
+
+  @override
+  String get toolSendingTaskInput => 'Sending input to task';
+
+  @override
+  String get toolSentTaskInput => 'Sent input to task';
+
+  @override
+  String get toolManagingTask => 'Managing task';
+
+  @override
+  String get toolManagedTask => 'Managed task';
+
+  @override
+  String get toolSchedulingCron => 'Scheduling cron';
+
+  @override
+  String get toolScheduledCron => 'Scheduled cron';
+
+  @override
+  String get toolSettingTimer => 'Setting timer';
+
+  @override
+  String get toolSetTimer => 'Set timer';
+
+  @override
+  String get toolScheduling => 'Scheduling';
+
+  @override
+  String get toolScheduled => 'Scheduled';
+
+  @override
+  String get toolScheduleDaemon => 'daemon';
+
+  @override
+  String get toolListingSubagents => 'Listing subagents';
+
+  @override
+  String get toolListedSubagents => 'Listed subagents';
+
+  @override
+  String get toolStoppingSubagent => 'Stopping subagent';
+
+  @override
+  String get toolStoppedSubagent => 'Stopped subagent';
+
+  @override
+  String get toolStoppingAllSubagents => 'Stopping all subagents';
+
+  @override
+  String get toolStoppedAllSubagents => 'Stopped all subagents';
+
+  @override
+  String get toolManagingSubagents => 'Managing subagents';
+
+  @override
+  String get toolManagedSubagents => 'Managed subagents';
+
+  @override
+  String toolSubagentCount(int count) {
+    return '$count subagents';
+  }
+
+  @override
+  String get toolDefiningSubagent => 'Defining subagent';
+
+  @override
+  String get toolDefinedSubagent => 'Defined subagent';
+
+  @override
+  String get toolReadingMcpResource => 'Reading MCP resource';
+
+  @override
+  String get toolReadMcpResource => 'Read MCP resource';
+
+  @override
+  String get toolListingMcpResources => 'Listing MCP resources';
+
+  @override
+  String get toolListedMcpResources => 'Listed MCP resources';
+
+  @override
+  String get toolAccessingMcpResource => 'Accessing MCP resource';
+
+  @override
+  String get toolAccessedMcpResource => 'Accessed MCP resource';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -3152,6 +3242,17 @@ class AppLocalizationsEn extends AppLocalizations {
   String pastedTextChip(int number) {
     return 'Pasted text #$number';
   }
+
+  @override
+  String quoteChip(int number) {
+    return 'Quote #$number';
+  }
+
+  @override
+  String get chatQuote => 'Quote';
+
+  @override
+  String get chatQuoteAside => 'By the Way';
 
   @override
   String pastedTextGone(String path) {
@@ -3295,6 +3396,9 @@ class AppLocalizationsEn extends AppLocalizations {
       'Output speed, sampled over the last 2 seconds';
 
   @override
+  String get turnSpeedEstimatedHint => 'Estimated output speed';
+
+  @override
   String get turnDurationHint => 'Time this turn took';
 
   @override
@@ -3405,6 +3509,21 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String noticeCompactedFromTo(String before, String after) {
     return '$before → $after tokens';
+  }
+
+  @override
+  String noticeKernelSwitch(String from, String to) {
+    return 'Context moved losslessly from $from to $to';
+  }
+
+  @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target account switched to $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target account switched';
   }
 
   @override
@@ -3586,6 +3705,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stripKeepAll => 'Keep all';
+
+  @override
+  String get stripAlwaysAccept => 'Always accept';
 
   @override
   String get stripKeep => 'Keep';
@@ -3888,8 +4010,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get queuedRemove => 'Remove from the queue';
 
   @override
-  String get replySuggestionHint =>
-      'Click to put it in the input, double-click to send it';
+  String replySuggestionHint(String key) {
+    return 'Click to put it in the input, double-click to send it, $key-click to pick more than one';
+  }
 
   @override
   String get stopConfirmMessage => 'Stop the agent?';
@@ -4433,7 +4556,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsPromptSuggestionsDescription =>
-      'After each turn, two or three things you might send next, over the composer: click one to put it in the input and edit it, double-click to send it as it is; Tab in an empty input takes the first. The agent writes them at the end of its reply, with no extra request. Applies from the next message.';
+      'After each turn, two to four things you might send next, over the composer: click one to put it in the input and edit it, double-click to send it as it is; click with ⌘ or Ctrl held to put in more than one, each on its own line; Tab in an empty input takes the first. The agent writes them at the end of its reply, with no extra request. Applies from the next message.';
 
   @override
   String generalSettingsCommitAttributionLabel(String name) {
@@ -4601,6 +4724,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return 'Unable to show \'$name\' in $manager.';
+  }
+
+  @override
   String get placeholderTryAgain => 'Try Again';
 
   @override
@@ -4651,6 +4779,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get themeSelectPlaceholder => 'Select Color Theme';
+
+  @override
+  String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
 
   @override
   String get dateNow => 'now';
@@ -5692,6 +5823,15 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String langSourceReadFailed(String name) {
+    return 'Cannot read library source \'$name\'.';
+  }
+
+  @override
+  String get langSourceUnavailable =>
+      'No source or decompiled content is available.';
+
+  @override
   String get langNavigationUnavailable =>
       'No language server is available for code navigation in this file.';
 
@@ -5864,6 +6004,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get termStopAllTasks => 'Stop All Running Tasks';
+
+  @override
+  String get termStopTaskUnsupported =>
+      'Cannot stop directly; ask the agent to stop it';
 
   @override
   String get termRunInNewTerminal => 'Run in New Terminal';
@@ -6803,6 +6947,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'e.g. .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => 'Compact folders';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      'Render folders in a compact form, combining single child folders into one row (e.g. java/com/example). (explorer.compactFolders)';
+
+  @override
   String get gitAutoFetchSetting => 'Git auto-fetch';
 
   @override
@@ -6844,7 +6995,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsGeneralKeywords =>
-      'git commit message prompt rules attribution window ide claude';
+      'git commit message prompt rules attribution window ide claude compact folders explorer';
 
   @override
   String get claudePathSetting => 'Path';
@@ -7334,6 +7485,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String modelsEnableProvider(String name) {
     return 'Offer $name in the model picker';
   }
+
+  @override
+  String get modelsDragToReorder => 'Drag to reorder';
 
   @override
   String get modelsFeaturedWhy => 'Why am I seeing this?';
@@ -7850,12 +8004,130 @@ class AppLocalizationsEn extends AppLocalizations {
   String get agySigningIn => 'Waiting for the browser…';
 
   @override
+  String get agyCheckingAccount => 'Checking account…';
+
+  @override
   String agySignedIn(int count) {
     return 'Signed in: $count models';
   }
 
   @override
+  String agySignedInAs(String account, int count) {
+    return 'Signed in as $account · $count models';
+  }
+
+  @override
   String get agyNotSignedIn => 'Not signed in';
+
+  @override
+  String get agyQuotaTitle => 'Plan usage';
+
+  @override
+  String get agyQuotaHowWeCheck => 'How do we check usage?';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode runs the official unmodified Antigravity CLI command to fetch your quota. It executes the CLI\'s built-in local /usage command with zero model calls or token cost, never reads your keychain or extracts OAuth tokens, and never calls undocumented internal APIs. Results are cached locally and refreshed only on demand when you click Refresh or open the context panel—no background polling.';
+
+  @override
+  String get agyQuotaNotChecked =>
+      'Quota has not been checked yet. Click Refresh to fetch.';
+
+  @override
+  String get agyQuotaChecking => 'Checking quota…';
+
+  @override
+  String agyRemoteInstallTitle(String host) {
+    return 'Install Antigravity CLI on $host';
+  }
+
+  @override
+  String agyRemoteInstallHint(String host) {
+    return 'Antigravity CLI was not found on $host (~103 MB). It tries a direct download on the host first, and falls back to downloading here (cached per platform) and uploading if unreachable.';
+  }
+
+  @override
+  String agyRemoteInstallingTitle(String host) {
+    return 'Installing Antigravity CLI on $host';
+  }
+
+  @override
+  String agyRemoteInstallProbing(String host) {
+    return 'Checking direct connection from $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirect(String host) {
+    return 'Downloading directly on $host…';
+  }
+
+  @override
+  String agyRemoteInstallDirectProgress(String host, int percent) {
+    return 'Downloading directly on $host… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallLocal(String host) {
+    return '$host could not reach Google directly. Downloading on this machine…';
+  }
+
+  @override
+  String agyRemoteInstallLocalProgress(String host, int percent) {
+    return '$host could not reach Google directly. Downloading on this machine… $percent%';
+  }
+
+  @override
+  String agyRemoteInstallUploading(String host, int percent) {
+    return 'Transferring Antigravity CLI to $host… $percent%';
+  }
+
+  @override
+  String agyRemoteSignInTitle(String host) {
+    return 'Sign in to Antigravity on $host';
+  }
+
+  @override
+  String agyRemoteSignInPrompt(String host) {
+    return 'Antigravity CLI on $host is not signed in yet. Open Google sign-in in your browser to continue.';
+  }
+
+  @override
+  String get agyRemoteSignInPreparing => 'Preparing Google sign-in link…';
+
+  @override
+  String get agyRemoteSignInWaitingBrowser =>
+      'Google sign-in has been opened in your browser. Waiting for authorization to finish…';
+
+  @override
+  String get agyRemoteSignInPasteHint =>
+      'Google sign-in has been opened in your browser. Complete authorization, then paste the authorization code or full callback URL below.';
+
+  @override
+  String get agyRemoteSignInStart => 'Sign In in Browser';
+
+  @override
+  String get agyRemoteOpenLink => 'Open Link';
+
+  @override
+  String get agyRemoteCopyLink => 'Copy Link';
+
+  @override
+  String get agyRemoteLinkCopied => 'Copied';
+
+  @override
+  String get agyRemoteCodePlaceholder =>
+      'Paste authorization code or callback URL';
+
+  @override
+  String get agyRemoteCodeSubmit => 'Finish Sign In';
+
+  @override
+  String agyRemoteErrorTitle(String host) {
+    return 'Antigravity on $host is unavailable';
+  }
+
+  @override
+  String get agyRemoteRetry => 'Retry';
 
   @override
   String get modelsTest => 'Test Connection';
@@ -8551,6 +8823,30 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get appearanceSettingsPreferredLightTheme => 'Preferred Light Theme';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      'Used in Auto mode when your system is in light appearance.';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return 'Preferred light theme: $theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => 'Preferred Dark Theme';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      'Used in Auto mode when your system is in dark appearance.';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return 'Preferred dark theme: $theme';
+  }
+
+  @override
   String get appearanceSettingsChatWidth => 'Conversation Width';
 
   @override
@@ -8727,6 +9023,33 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get appearanceSettingsSidebarTimesDescription =>
       'Each agent in the sidebar ends with when it last did something. Off: only its hover tells it.';
+
+  @override
+  String get appearanceSettingsMessageTimes => 'Message Times';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    String _temp0 = intl.Intl.selectLogic(month, {
+      '1': 'Jan $day, $year',
+      '2': 'Feb $day, $year',
+      '3': 'Mar $day, $year',
+      '4': 'Apr $day, $year',
+      '5': 'May $day, $year',
+      '6': 'Jun $day, $year',
+      '7': 'Jul $day, $year',
+      '8': 'Aug $day, $year',
+      '9': 'Sep $day, $year',
+      '10': 'Oct $day, $year',
+      '11': 'Nov $day, $year',
+      '12': 'Dec $day, $year',
+      'other': '$year-$month-$day',
+    });
+    return '$_temp0';
+  }
 
   @override
   String get appearanceSettingsMinimapGlass => 'Glass Opacity';
@@ -9061,6 +9384,31 @@ class AppLocalizationsEn extends AppLocalizations {
     int percent,
   ) {
     return '$kind: $host (sending $agent $percent%)';
+  }
+
+  @override
+  String remoteStatusInstallingAgy(String kind, String host, int percent) {
+    return '$kind: $host (installing Antigravity CLI $percent%)';
+  }
+
+  @override
+  String remoteStatusInstallingAgyUnsized(String kind, String host) {
+    return '$kind: $host (installing Antigravity CLI...)';
+  }
+
+  @override
+  String remoteInstallingAgy(String host) {
+    return 'Installing Antigravity CLI on $host…';
+  }
+
+  @override
+  String remoteInstallingAgyProgress(String host, int percent) {
+    return 'Installing Antigravity CLI on $host… $percent%';
+  }
+
+  @override
+  String remoteUploadingAgy(String host, int percent) {
+    return 'Sending Antigravity CLI to $host… $percent%';
   }
 
   @override
@@ -10100,6 +10448,24 @@ class AppLocalizationsEn extends AppLocalizations {
       'No public address yet: check again once this computer is online, or forward the port to it if it is behind a router.';
 
   @override
+  String get mobilePortmap => 'Automatic Port Mapping';
+
+  @override
+  String get mobilePortmapDescription =>
+      'Ask the router to map a port over UPnP, NAT-PMP, or PCP. Turn off if you already configured static port forwarding.';
+
+  @override
+  String get mobilePublicAddress => 'Public Address or DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      'Optional public IP or domain name (e.g. home.example.com or 203.0.113.7:47100). If the port is omitted, the direct port is used.';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      'Enter an IPv4, [IPv6], or domain name, with an optional port (1–65535).';
+
+  @override
   String get mobileStatusDirect => 'On, direct only';
 
   @override
@@ -10377,6 +10743,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashPolishing => 'Polishing…';
 
   @override
+  String get stashCancelPolish => 'Stop polishing';
+
+  @override
   String get stashPolishHint =>
       'Has AI make the selection clearer, in your words, without adding structure';
 
@@ -10387,6 +10756,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerPolishing => 'Enhancing…';
 
   @override
+  String get composerCancelPolish => 'Stop enhancing';
+
+  @override
   String get composerPolishHint =>
       'Enhance prompt: the auxiliary model makes the message a clearer, more specific prompt for the agent, filling in what you left vague; pictures, files, code and links stay as they are; Undo takes it back';
 
@@ -10394,6 +10766,22 @@ class AppLocalizationsEn extends AppLocalizations {
   String composerPolishFailed(String error) {
     return 'Could not enhance the prompt: $error';
   }
+
+  @override
+  String get generalSettingsComposerSendShortcut => 'Send message';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      'Choose which key sends a message in the chat input.';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
 
   @override
   String get generalSettingsComposerPolish => 'Enhance Prompt button';
@@ -11509,6 +11897,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cmdModelWelcome => 'Set Up a Model...';
 
   @override
+  String get cmdWelcomeDemo => 'Show the Demo Conversation';
+
+  @override
   String get modelWelcomeTitle => 'Pick a Model to Start';
 
   @override
@@ -11576,7 +11967,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh remote server host jump bastion key password core';
+      'ssh remote server host jump bastion key password core skills';
 
   @override
   String get sshSettingsServers => 'Servers';
@@ -11624,7 +12015,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sshSettingsConfigHostsDescription =>
-      'Changed in that file; their core is Automatic.';
+      'Changed in that file; pick the core each runs here.';
 
   @override
   String get sshSettingsOpenConfig => 'Open File';
@@ -11767,6 +12158,10 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteFailCancelled => 'Signing in was cancelled.';
+
+  @override
+  String get remoteFailSignInRequired =>
+      'Sign-in is required to reconnect (such as a verification code or password). Click Retry when ready.';
 
   @override
   String get remoteFailHostKey =>
@@ -12997,6 +13392,11 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String gitLogBranchCount(int count) {
+    return '$count branches';
+  }
+
+  @override
   String gitLogLinesOf(String file, int start, int end) {
     return '$file: lines $start–$end';
   }
@@ -13096,6 +13496,12 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get gitBranchShowOnly => 'Show Only This in the Log';
+
+  @override
+  String get gitBranchAddToLog => 'Add to Log Filter';
+
+  @override
+  String get gitBranchRemoveFromLog => 'Remove from Log Filter';
 
   @override
   String get gitBranchDelete => 'Delete';
@@ -13670,43 +14076,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get gitCloneCommand => 'Clone Repository…';
 
   @override
-  String get gitReviewWithAi => 'Review Changes with AI';
-
-  @override
-  String get gitReviewStop => 'Stop the Review';
-
-  @override
-  String get gitReviewBeforeCommit => 'Review with AI Before Committing';
-
-  @override
-  String get gitReviewRunning => 'Reviewing the changes…';
-
-  @override
-  String get gitReviewClean => 'No problems found';
-
-  @override
-  String gitReviewFound(int count) {
-    String _temp0 = intl.Intl.pluralLogic(
-      count,
-      locale: localeName,
-      other: '$count problems found',
-      one: '1 problem found',
-    );
-    return '$_temp0';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => 'Commit Anyway';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => 'Commit and Push Anyway';
-
-  @override
-  String gitReviewFailed(String error) {
-    return 'Could not review the changes: $error';
-  }
-
-  @override
   String get gitAskAiCommit => 'Ask AI About This Commit';
 
   @override
@@ -13994,6 +14363,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String ustatCacheDetail(String read, String written) {
     return '$read read · $written written';
   }
+
+  @override
+  String get ustatCacheUnreported => 'Not reported';
 
   @override
   String get ustatFirstToken => 'Time to first token';
@@ -14935,6 +15307,16 @@ class AppLocalizationsEn extends AppLocalizations {
   String get remoteLocalAccessAskAgain => 'Ask Each Time';
 
   @override
+  String get remoteShareUserSkillsGroup => 'Skills';
+
+  @override
+  String get remoteShareUserSkills => 'Share Local User Skills';
+
+  @override
+  String get remoteShareUserSkillsDetail =>
+      'Project this computer’s user skills (~/.claude/skills) into a temporary directory for remote agents without changing files on the remote host. Remote skills with the same name take precedence.';
+
+  @override
   String get sidePanelPorts => 'Ports';
 
   @override
@@ -15065,6 +15447,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get generalSettingsRewindKeep => 'Keep the Changes';
+
+  @override
+  String get generalSettingsAutoKeepChanges => 'Always Accept File Changes';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      'Accept the agent\'s file changes automatically without showing the pending changes bar or review actions. Editing an earlier message can still undo files.';
 
   @override
   String get settingsTransferTitle => 'Move to Another Computer';
@@ -15413,6 +15802,25 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
+  String get tailStart => 'Tail File (Follow Changes)';
+
+  @override
+  String get tailStop => 'Stop Tailing';
+
+  @override
+  String get tailSaveFirst => 'Save changes to start tailing';
+
+  @override
+  String get tailResume => 'Scroll to Bottom & Resume Tail';
+
+  @override
+  String get cmdToggleTail => 'Toggle Tail (Follow File)';
+
+  @override
+  String get tailReadOnlyHint =>
+      'Read-only while tailing (tail -f). Stop tailing to edit.';
+
+  @override
   String get mobileRemoteScreen => 'Remote Screen & Control';
 
   @override
@@ -15451,6 +15859,39 @@ class AppLocalizationsEn extends AppLocalizations {
   String get mobileScreenPermissionGranted => 'Granted';
 
   @override
+  String get mobileScreenVirtualDisplay => 'Headless Virtual Display';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      'Automatically enables a virtual monitor when this Windows PC has no physical display connected, and disables it once remote viewing ends.';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => 'Install';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => 'Installing...';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => 'Reinstall Service';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => 'Uninstall';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => 'Uninstalling...';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => 'Active';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => 'Standby';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return 'Virtual display action failed: $error';
+  }
+
+  @override
   String get mobileScreenOpenSettings => 'Open System Settings';
 
   @override
@@ -15484,4 +15925,106 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get mobileScreenDefaultDevice => 'Phone';
+
+  @override
+  String get remoteHostDialogTitle => 'Open Remote Project';
+
+  @override
+  String get remoteHostDialogSubtitle =>
+      'Choose a saved server or add a new SSH connection';
+
+  @override
+  String get remoteFileHostDialogTitle => 'Open Remote File';
+
+  @override
+  String get remoteFileHostDialogSubtitle =>
+      'Choose a host to browse its files';
+
+  @override
+  String get remoteHostSearchPlaceholder =>
+      'Filter hosts or enter user@host[:port]';
+
+  @override
+  String get remoteNoMatchingHosts => 'No matching hosts';
+
+  @override
+  String get remoteDirectConnectSubtitle => 'Connect directly via SSH';
+
+  @override
+  String get remoteClearSearch => 'Clear';
+
+  @override
+  String get terminalCopyOnSelectionSetting => 'Terminal: Copy on Selection';
+
+  @override
+  String get terminalCopyOnSelectionSettingDescription =>
+      'Copy text selected in the terminal to the clipboard automatically.';
+
+  @override
+  String get termCopyOnSelection => 'Copy on Selection';
+
+  @override
+  String get wbSelectEncoding => 'Select Encoding';
+
+  @override
+  String get cmdChangeEncoding => 'Change File Encoding';
+
+  @override
+  String get encodingSelectAction => 'Select Action';
+
+  @override
+  String get encodingReopenWith => 'Reopen with Encoding';
+
+  @override
+  String get encodingReopenWithDescription =>
+      'Reopen active file with a specific encoding';
+
+  @override
+  String get encodingSaveWith => 'Save with Encoding';
+
+  @override
+  String get encodingSaveWithDescription =>
+      'Save active file with a specific encoding';
+
+  @override
+  String get encodingSelectToReopen =>
+      'Select file encoding to reopen the file';
+
+  @override
+  String get encodingSelectToSave => 'Select file encoding to save the file';
+
+  @override
+  String get encodingAutoDetect => 'Auto Detect';
+
+  @override
+  String get encodingGuessed => 'Guessed from content';
+
+  @override
+  String get encodingDirtyReopenTitle => 'Reopen with Encoding';
+
+  @override
+  String get encodingDirtyReopenMessage =>
+      'This file has unsaved changes. Reopening with a different encoding will discard those changes.';
+
+  @override
+  String get encodingDiscardAndReopen => 'Discard & Reopen';
+
+  @override
+  String get generalSettingsFileEncoding => 'Default File Encoding';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      'Default character set encoding used when reading and writing files (files.encoding).';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return 'Default File Encoding: $encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => 'Auto Guess Encoding';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      'Automatically guess the character set encoding when opening non-UTF-8 files (GBK, Shift JIS, Big5, etc.).';
 }

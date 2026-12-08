@@ -24,7 +24,9 @@ BaoCode no tiene un agente propio, por diseño. Claude Code es el agente, con su
 - **Objetivos.** Escribe `/goal` y lo que quieres lograr: Claude continúa trabajando hasta cumplirlo. El objetivo y su progreso aparecen encima del campo de entrada.
 - **Entrada de texto enriquecido.** El código copiado del editor se inserta como referencia a su archivo y sus líneas. Las imágenes pegadas y los archivos arrastrados se colocan donde quieras dentro de la frase.
 - **IDE rápido.** Incluye editor, terminal y control de código fuente con un grafo de commits. Claude Code puede redactar los mensajes de commit. Admite mapas de atajos y servidores de lenguaje.
-- **Temas coherentes.** El editor, la conversación y la barra lateral comparten el mismo tema.
+- **Temas coherentes.** El editor, la conversación y la barra lateral comparten el mismo tema, con colores personalizables y temas claros y oscuros independientes para el modo automático.
+- **Antigravity ACP.** Instala Antigravity CLI e inicia sesión desde los ajustes de modelos para usar sus modelos en conversaciones locales o por SSH.
+- **Progreso y archivos.** Sigue las tareas sobre el campo de entrada, conserva el estado de los paneles entre conversaciones y configura la aceptación automática de cambios. El editor admite varias codificaciones, TOML y seguimiento de registros en tiempo real.
 - **Skills, servidores MCP y más.** Gestiona plugins, servidores MCP, skills, subagentes, reglas, comandos y hooks en un solo lugar, para uso personal o para un proyecto concreto.
 - **Varios modelos.** Añade un proveedor compatible con la API de Anthropic, OpenAI Chat Completions u OpenAI Responses. Un proxy local traduce el protocolo para Claude Code. Las claves permanecen en el llavero del sistema.
 - **Proyectos remotos por SSH.** La ventana se queda en tu equipo; los archivos, Git, las búsquedas, los terminales, los servidores de lenguaje y Claude Code se ejecutan en el host remoto (Linux, x64 o arm64).

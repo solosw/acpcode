@@ -12,12 +12,16 @@ void main() {
     var calls = 0;
     final pending = Completer<ProcessResult>();
     final store = KeychainSecretStore(
-      run: (_, _, {input}) {
+      run: (_, arguments, {input}) {
+        if (arguments.first == 'default-keychain') {
+          return Future.value(ProcessResult(1, 0, '', ''));
+        }
         calls++;
         return pending.future;
       },
     );
     final reads = List.generate(100, (_) => store.read('forge.example'));
+    await pumpEventQueue();
     expect(calls, 1);
     pending.complete(ProcessResult(1, 0, 'token\n', ''));
     expect(await Future.wait(reads), everyElement('token'));
@@ -47,6 +51,7 @@ void main() {
           await store.write('account', 'new');
         }
         final fresh = store.read('account');
+        await pumpEventQueue();
         expect(reads, 2);
         first.complete(ProcessResult(1, 0, 'old', ''));
         await old;
@@ -63,7 +68,10 @@ void main() {
     var calls = 0;
     final pending = Completer<ProcessResult>();
     final store = KeychainSecretStore(
-      run: (_, _, {input}) {
+      run: (_, arguments, {input}) {
+        if (arguments.first == 'default-keychain') {
+          return Future.value(ProcessResult(1, 0, '', ''));
+        }
         calls++;
         if (calls <= 2) return pending.future;
         return Future.value(ProcessResult(1, 0, 'new token\n', ''));
@@ -76,6 +84,7 @@ void main() {
       for (final read in [first, duplicate, second])
         expectLater(read, throwsA(isA<ProcessException>())),
     ];
+    await pumpEventQueue();
     expect(calls, 2);
     pending.completeError(
       const ProcessException('security', [], 'Too many open files', 24),

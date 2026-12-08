@@ -24,7 +24,9 @@ BaoCode n'intègre volontairement aucun agent propre. Claude Code est l'agent, a
 - **Objectifs.** Saisissez `/goal` suivi du résultat souhaité : Claude poursuit son travail jusqu'à l'atteindre. L'objectif et sa progression apparaissent au-dessus de la zone de saisie.
 - **Saisie enrichie.** Le code copié depuis l'éditeur devient une référence à son fichier et à ses lignes. Les images collées et les fichiers déposés se placent à l'endroit choisi dans la phrase.
 - **IDE rapide.** Éditeur, terminal et gestion du code source avec graphe des commits sont intégrés. Claude Code peut rédiger les messages de commit. Des configurations de raccourcis et des serveurs de langage sont pris en charge.
-- **Thèmes cohérents.** L'éditeur, la conversation et la barre latérale suivent le même thème.
+- **Thèmes cohérents.** L'éditeur, la conversation et la barre latérale suivent le même thème, avec des couleurs personnalisables et des thèmes clair et sombre distincts en mode automatique.
+- **Antigravity ACP.** Installez Antigravity CLI et connectez-vous depuis les paramètres des modèles pour utiliser ses modèles en conversation locale ou via SSH.
+- **Progression et fichiers.** Suivez les tâches au-dessus de la saisie, conservez l'état des panneaux entre conversations et activez l'acceptation automatique des modifications. L'éditeur prend en charge plusieurs encodages, TOML et le suivi des journaux en direct.
 - **Skills, serveurs MCP et autres extensions.** Gérez plugins, serveurs MCP, skills, sous-agents, règles, commandes et hooks au même endroit, pour votre compte ou un projet précis.
 - **Plusieurs modèles.** Ajoutez un fournisseur compatible avec l'API Anthropic, OpenAI Chat Completions ou OpenAI Responses. Un proxy local traduit le protocole pour Claude Code. Les clés restent dans le trousseau du système.
 - **Projets distants par SSH.** La fenêtre reste sur votre machine ; fichiers, Git, recherches, terminaux, serveurs de langage et Claude Code s'exécutent sur l'hôte distant (Linux, x64 ou arm64).

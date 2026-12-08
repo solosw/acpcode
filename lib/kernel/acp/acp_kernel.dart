@@ -291,9 +291,8 @@ class AcpKernel
         },
       });
       if (obsolete()) return;
-      final agentCapabilities = _jsonMap(
-        initialized['agentCapabilities'],
-      )?.cast<String, Object?>();
+      final agentCapabilities = _jsonMap(initialized['agentCapabilities'])
+          ?.cast<String, Object?>();
       _systemPromptCapabilities = AcpSystemPromptCapabilities.parse(
         agentCapabilities,
       );
@@ -313,9 +312,8 @@ class AcpKernel
         skillsSection: _baocodeSkills.systemPromptSection(),
       );
       final capabilities =
-          _jsonMap(
-            agentCapabilities?['mcpCapabilities'],
-          )?.cast<String, Object?>() ??
+          _jsonMap(agentCapabilities?['mcpCapabilities'])
+              ?.cast<String, Object?>() ??
           const <String, Object?>{};
       final mcp =
           await _loadMcpServers?.call(_context, capabilities) ??
@@ -775,7 +773,8 @@ class AcpKernel
           command.isSkill ? Icons.bolt_rounded : Icons.code_rounded,
           argumentHint: command.argumentHint,
           isSkill: command.isSkill,
-          filePath: command.filePath ?? _baocodeSkills.byName(command.name)?.path,
+          filePath:
+              command.filePath ?? _baocodeSkills.byName(command.name)?.path,
         ),
       );
     }
@@ -1373,7 +1372,7 @@ class AcpKernel
           : CommandStatus.failed,
       startedAt: snapshot.startedAt,
       toolUseId: linked ?? _terminalItemId(snapshot.id),
-      canStop: running && _terminals != null,
+      stoppable: running && _terminals != null,
       summary: snapshot.output,
     );
   }
@@ -1889,6 +1888,7 @@ class AcpKernel
       status: toolStatus,
       callId: id,
       tool: toolName,
+      input: previous?.input ?? const {},
       output: details.content ?? details.output,
       details: details,
     );
@@ -1942,7 +1942,7 @@ class AcpKernel
       status: status,
       startedAt: _tasks[id]?.startedAt ?? DateTime.now(),
       toolUseId: id,
-      canStop: false,
+      stoppable: false,
       summary: kind == ToolKind.command ? item.output : title,
     );
     emit(TasksReported(nextSeq, _tasks.values.toList()));
@@ -2312,7 +2312,7 @@ class AcpKernel
         toolUseId: current,
         // ACP has no generic move-to-background operation for agent tools.
         background: true,
-        canStop: false,
+        stoppable: false,
         summary: item.result ?? item.activity,
       );
       final parentId = agent.parentId;
@@ -2458,7 +2458,7 @@ class AcpKernel
     if (isTodo && id != null) _todoToolIds.add(id);
     if (isTodo && update['sessionUpdate'] == 'tool_call') {
       final args = _jsonMap(input?['arguments'] ?? input?['args']) ?? input;
-      _todosUpdate(args?['todos']);
+      _todosUpdate(args?['todos'], toolId: id);
     }
     if (update['sessionUpdate'] != 'tool_call_update' ||
         update['status'] == 'failed') {
@@ -2468,7 +2468,9 @@ class AcpKernel
     final result =
         _jsonMap(output?['content']) ?? output ?? _jsonMap(_toolDetail(update));
     if (result == null || result['ok'] == false) return;
-    if (isTodo || result['ok'] == true) _todosUpdate(result['todos']);
+    if (isTodo || result['ok'] == true) {
+      _todosUpdate(result['todos'], toolId: id);
+    }
   }
 
   ContextUsage? _contextUsage(Map<String, Object?> update) {
@@ -2536,7 +2538,7 @@ class AcpKernel
     return null;
   }
 
-  void _todosUpdate(Object? raw) {
+  void _todosUpdate(Object? raw, {String? toolId}) {
     if (raw is! List) return;
     final todos = <TodoEntry>[];
     for (final item in raw) {
@@ -2578,6 +2580,33 @@ class AcpKernel
         ),
       );
     }
+    // The live dock and kept history read the same normalized tool items.
+    final id = toolId ?? 'acp_plan_$nextSeq';
+    final previous = _tools[id];
+    final item = ToolCallItem(
+      kind: ToolKind.todo,
+      target: previous?.target ?? 'Plan',
+      callId: id,
+      tool: 'TodoWrite',
+      status: previous?.status ?? ToolStatus.succeeded,
+      input: {
+        'todos': [
+          for (final todo in todos)
+            {
+              'content': todo.content,
+              'status': switch (todo.status) {
+                TodoStatus.pending => 'pending',
+                TodoStatus.inProgress => 'in_progress',
+                TodoStatus.completed => 'completed',
+              },
+            },
+        ],
+      },
+      output: previous?.output,
+      details: previous?.details,
+    );
+    _tools[id] = item;
+    emit(ItemUpserted(nextSeq, id, item));
     // Spec: each plan update replaces the whole list, including emptying it.
     emit(TodosReported(nextSeq, todos));
   }

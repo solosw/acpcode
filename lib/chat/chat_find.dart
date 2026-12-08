@@ -155,6 +155,7 @@ class ChatFind extends ChangeNotifier {
     _feed?.removeListener(_feedChanged);
     _matches = const [];
     _loadedMatches = const [];
+    _earlierMatches = const [];
     _current = -1;
     notifyListeners();
   }
@@ -184,7 +185,10 @@ class ChatFind extends ChangeNotifier {
   /// next search pass selects and reveals the corresponding loaded match.
   void expectingEarlier(ChatFindMatch match) {
     if (!match.isEarlier) return;
-    _pendingEarlier = match;
+    _pendingEarlier = (
+      promptUuid: match.promptUuid!,
+      occurrence: match.occurrence,
+    );
   }
 
   void _step(int by) {
@@ -228,7 +232,8 @@ class ChatFind extends ChangeNotifier {
   String? _searched;
   int _searchGen = 0;
   List<ChatFindMatch> _loadedMatches = const [];
-  ChatFindMatch? _pendingEarlier;
+  List<ChatFindMatch> _earlierMatches = const [];
+  ({String promptUuid, int occurrence})? _pendingEarlier;
 
   /// Each item's text as last searched: an item streamed or edited is a
   /// new one, its text found anew.
@@ -261,6 +266,7 @@ class ChatFind extends ChangeNotifier {
         ..addAll(texts);
     }
     _loadedMatches = found;
+    _earlierMatches = const [];
     _matches = found;
     final pending = _pendingEarlier;
     final loaded = pending != null && feed is ChatSession
@@ -304,7 +310,7 @@ class ChatFind extends ChangeNotifier {
   int? _findTurnMatch(
     ChatSession session,
     List<ChatFindMatch> matches,
-    ChatFindMatch pending,
+    ({String promptUuid, int occurrence}) pending,
   ) {
     var start = 0;
     while (start < session.itemCount &&
@@ -340,7 +346,8 @@ class ChatFind extends ChangeNotifier {
     ];
     if (earlier.isEmpty) return;
     final before = currentMatch;
-    _matches = [...earlier, ..._loadedMatches];
+    _earlierMatches = earlier;
+    _matches = [..._earlierMatches, ..._loadedMatches];
     if (before != null && !before.isEarlier) {
       final at = _matches.indexOf(before);
       if (at >= 0) _current = at;

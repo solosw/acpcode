@@ -144,6 +144,10 @@ abstract final class ClaudeSdkTools {
   static final _changes = StreamController<void>.broadcast();
   static bool _notifying = false;
 
+  /// The tools whose calls show as theirs though not offered now (or ever,
+  /// here): an image model turned off, the pictures made stay pictures.
+  static final Map<String, ClaudeSdkTool> _shown = {};
+
   static void _changed() {
     if (_notifying) return;
     _notifying = true;
@@ -155,13 +159,16 @@ abstract final class ClaudeSdkTools {
 
   static void register(ClaudeSdkTool tool) {
     if (identical(_tools[tool.name], tool)) return;
-    _tools[tool.name] = tool;
+    _tools[tool.name] = _shown[tool.name] = tool;
     _changed();
   }
 
   static void unregister(String name) {
     if (_tools.remove(name) != null) _changed();
   }
+
+  /// Has calls of [tool] show as its own, offered or not.
+  static void show(ClaudeSdkTool tool) => _shown[tool.name] = tool;
 
   /// What each feature tells the agent of its tools, by feature, for the
   /// folder it works in: the server's instructions, in the agent's system
@@ -196,12 +203,12 @@ abstract final class ClaudeSdkTools {
   static bool asksUser(String cwd) => gate?.asksUser(cwd) ?? true;
 
   /// The tool an agent calls [name] (`mcp__baocode__<name>`), if one of
-  /// this server's.
+  /// this server's: offered, else [show]n.
   static ClaudeSdkTool? called(String name) {
     const prefix = 'mcp__${server}__';
-    return name.startsWith(prefix)
-        ? _tools[name.substring(prefix.length)]
-        : null;
+    if (!name.startsWith(prefix)) return null;
+    final tool = name.substring(prefix.length);
+    return _tools[tool] ?? _shown[tool];
   }
 
   /// Whether there is any tool: the server is only given then.
@@ -238,7 +245,9 @@ abstract final class ClaudeSdkTools {
         ];
         return result({
           'protocolVersion': params['protocolVersion'] ?? '2024-11-05',
-          'capabilities': {'tools': {'listChanged': true}},
+          'capabilities': {
+            'tools': {'listChanged': true},
+          },
           'serverInfo': {'name': server, 'version': '1.0.0'},
           if (told.isNotEmpty) 'instructions': told.join('\n\n'),
         });

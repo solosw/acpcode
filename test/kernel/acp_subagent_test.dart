@@ -303,12 +303,12 @@ void main() {
       expect(h.tasks, hasLength(2));
       expect(
         h.tasks.every(
-          (task) => task.kind == KernelTaskKind.agent && !task.canStop,
+          (task) => task.kind == KernelTaskKind.agent && !task.stoppable,
         ),
         isTrue,
       );
       expect(h.kernel, isA<RunsBackgroundTasks>());
-      expect(h.tasks.every((task) => !task.canStop), isTrue);
+      expect(h.tasks.every((task) => !task.stoppable), isTrue);
     },
   );
 

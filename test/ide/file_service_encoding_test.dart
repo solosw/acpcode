@@ -20,7 +20,8 @@ void main() {
   for (final remote in [false, true]) {
     group(remote ? 'remote editor encoding' : 'local editor encoding', () {
       late Directory temp;
-      late Future<String> Function(String path, {bool force}) read;
+      late Future<String> Function(String path, {bool force, bool autoGuess})
+      read;
       late Future<void> Function(
         String path,
         String text, {
@@ -34,8 +35,13 @@ void main() {
         final root = temp.resolveSymbolicLinksSync();
         if (remote) {
           harness = await RemoteHarness.start();
-          read = (path, {force = false}) =>
-              harness!.client.read(root, path, force: force);
+          read = (path, {force = false, autoGuess = true}) async =>
+              (await harness!.client.readEncoded(
+                root,
+                path,
+                force: force,
+                autoGuess: autoGuess,
+              )).text;
           write = (path, text, {expectedText}) => harness!.client.write(
             root,
             path,
@@ -44,7 +50,12 @@ void main() {
           );
         } else {
           final files = IdeFileService(root);
-          read = files.read;
+          read = (path, {force = false, autoGuess = true}) async =>
+              (await (files as IdeEncodedFiles).readEncoded(
+                path,
+                force: force,
+                autoGuess: autoGuess,
+              )).text;
           write = files.write;
         }
       });
@@ -67,13 +78,16 @@ void main() {
             expect(await read(file.path), original);
             await write(file.path, original, expectedText: original);
             expect(file.readAsBytesSync(), bytes);
-            final edited = '修改 🐦${lf}second line$lf';
+            final edited = '修改 🐦${crlf}second line$crlf';
             await write(file.path, edited, expectedText: original);
-            expect(
-              file.readAsBytesSync(),
-              _utf16(edited.replaceAll(lf, crlf), bigEndian),
-            );
-            expect(await read(file.path), edited.replaceAll(lf, crlf));
+            expect(file.readAsBytesSync(), _utf16(edited, bigEndian));
+            expect(await read(file.path), edited);
+
+            // An explicit EOL change must not be normalized back to CRLF.
+            final lfEdited = edited.replaceAll(crlf, lf);
+            await write(file.path, lfEdited, expectedText: edited);
+            expect(file.readAsBytesSync(), _utf16(lfEdited, bigEndian));
+            expect(await read(file.path), lfEdited);
           },
         );
 
@@ -136,6 +150,35 @@ void main() {
       );
 
       test(
+        'auto-guess and explicit strict UTF-8 have distinct behavior',
+        () async {
+          final file = File(p.join(temp.path, 'legacy.txt'));
+          final bytes = [0xc3, 0x28];
+          file.writeAsBytesSync(bytes);
+          expect(await read(file.path), 'Ã(');
+          await expectLater(
+            read(file.path, autoGuess: false),
+            throwsA(isA<IdeBinaryFileException>()),
+          );
+          expect(
+            await read(file.path, autoGuess: false, force: true),
+            '\uFFFD(',
+          );
+          expect(file.readAsBytesSync(), bytes);
+        },
+      );
+
+      test('valid replacement characters are not malformed Unicode', () async {
+        final file = File(p.join(temp.path, 'replacement.txt'));
+        for (final encoding in ['utf8', 'utf16le', 'utf16be']) {
+          final bytes = TextEncodings.encode('valid \uFFFD 😀', encoding);
+          file.writeAsBytesSync(bytes);
+          expect(await read(file.path, autoGuess: false), 'valid \uFFFD 😀');
+          expect(file.readAsBytesSync(), bytes);
+        }
+      });
+
+      test(
         'binary bytes and malformed UTF-16 stay rejected without changing disk',
         () async {
           final samples = [
@@ -151,7 +194,7 @@ void main() {
             final file = File(p.join(temp.path, 'invalid.bin'))
               ..writeAsBytesSync(bytes);
             await expectLater(
-              read(file.path),
+              read(file.path, autoGuess: false),
               throwsA(isA<IdeBinaryFileException>()),
             );
             expect(file.readAsBytesSync(), bytes);

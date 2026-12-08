@@ -443,7 +443,7 @@ void main() {
       'printf early; sleep 0.2; printf late; printf error >&2; exit 7',
     );
     expect(h.tasks.single.status, CommandStatus.running);
-    expect(h.tasks.single.canStop, isTrue);
+    expect(h.tasks.single.stoppable, isTrue);
     final output = await h.response(
       h.request('terminal/output', {'terminalId': id}),
     );
@@ -462,7 +462,7 @@ void main() {
     expect(finalOutput['output'], contains('error'));
     expect(finalOutput['truncated'], isFalse);
     expect(h.tasks.single.status, CommandStatus.failed);
-    expect(h.tasks.single.canStop, isFalse);
+    expect(h.tasks.single.stoppable, isFalse);
   }, skip: Platform.isWindows);
 
   test('local commands run by default and retain args cwd env without confirmation', () async {

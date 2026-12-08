@@ -16,6 +16,9 @@ import 'package:baocode/kernel/acp/acp_kernel.dart';
 import 'package:baocode/kernel/acp/acp_transport.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/transcript.dart';
+import 'package:baocode/swarm/swarm_model.dart';
 import 'package:baocode/theme/app_theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,9 +51,10 @@ class _Transport implements AcpTransport {
     },
   });
 
-  _Transport({this.fixture});
+  _Transport({this.fixture, this.holdPrompt = false});
 
   final List<Map<String, Object?>>? fixture;
+  final bool holdPrompt;
 
   final _messages = StreamController<Map<String, Object?>>.broadcast(
     sync: true,
@@ -114,6 +118,7 @@ class _Transport implements AcpTransport {
     written.add(message);
     final method = message['method'];
     if (method == null) return;
+    if (method == 'session/prompt' && holdPrompt) return;
     if (method == 'session/load' || method == 'session/prompt') history();
     _messages.add({
       'jsonrpc': '2.0',
@@ -189,6 +194,21 @@ String _pretty(Object? value) =>
     const JsonEncoder.withIndent('  ').convert(value);
 
 void main() {
+  test('swarm reports can clear and replace a nullable snapshot', () {
+    const swarm = SwarmSnapshot(swarmId: 'swarm-1', title: 'Research');
+    final transcript = Transcript()..apply(const SwarmReported(1, swarm));
+    expect(transcript.swarm, same(swarm));
+    expect(transcript.swarmSeq, 1);
+    transcript.apply(const SwarmReported(2, null));
+    expect(transcript.swarm, isNull);
+    expect(transcript.swarmSeq, 1);
+    transcript.apply(const SwarmReported(3, swarm));
+    expect(transcript.swarm, same(swarm));
+    expect(transcript.swarmSeq, 3);
+    expect(transcript.apply(const SwarmReported(2, null)), isFalse);
+    expect(transcript.swarm, same(swarm));
+  });
+
   for (final command in [false, true]) {
     testWidgets(
       'ACP ${command ? 'command' : 'AskUser'} mounts a selection panel, submits the chosen option and supports another question',
@@ -677,8 +697,11 @@ void main() {
   testWidgets('todo tool arguments update the mounted chat panel', (
     tester,
   ) async {
-    final transport = _Transport();
+    final transport = _Transport(holdPrompt: true);
     final session = await _pump(tester, transport);
+    session.send(const ComposerMessage(text: 'Check panel'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(session.isStreaming, isTrue);
     transport.update({
       'sessionUpdate': 'tool_call',
       'toolCallId': 'todo-1',
@@ -699,14 +722,34 @@ void main() {
     });
     await tester.pump();
     expect(session.todos.single.status, TodoStatus.inProgress);
-    expect(find.byType(TodoPanel), findsOneWidget);
+    expect(session.todos.single.activeForm, 'Checking panel');
+    expect(find.byType(TodoDock), findsOneWidget);
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board, isNotNull);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TodoDock),
+        matching: find.textContaining('Check panel'),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(
       find.descendant(
-        of: find.byType(TodoPanel),
-        matching: find.text('Checking panel'),
+        of: find.byType(TodoDock),
+        matching: find.text('Check panel'),
       ),
       findsOneWidget,
     );
+
+    transport.update({
+      'sessionUpdate': 'tool_call_update',
+      'toolCallId': 'todo-1',
+      'status': 'in_progress',
+    });
+    await tester.pump();
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board!.total, 1);
 
     transport.update({
       'sessionUpdate': 'tool_call_update',
@@ -721,10 +764,15 @@ void main() {
     });
     await tester.pump();
     expect(session.todos.single.status, TodoStatus.completed);
-    expect(find.byType(TodoPanel), findsOneWidget);
+    expect(find.byType(TodoDock), findsOneWidget);
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board!.done, 1);
+    expect(_tool(session, 'todo-1').tool, 'TodoWrite');
+    expect(_tool(session, 'todo-1').input['todos'], [
+      {'content': 'Check panel', 'status': 'completed'},
+    ]);
     expect(
       find.descendant(
-        of: find.byType(TodoPanel),
+        of: find.byType(TodoDock),
         matching: find.text('Check panel'),
       ),
       findsOneWidget,
@@ -732,17 +780,20 @@ void main() {
 
     transport.update({'sessionUpdate': 'todo_update', 'todos': <Object?>[]});
     await tester.pump();
-    expect(find.byType(TodoPanel), findsNothing);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board, isNull);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('ACP plan session update mounts TodoPanel above composer', (
+  testWidgets('ACP plan session update mounts TodoDock above composer', (
     tester,
   ) async {
-    final transport = _Transport();
+    final transport = _Transport(holdPrompt: true);
     final session = await _pump(tester, transport);
-    expect(find.byType(TodoPanel), findsNothing);
+    session.send(const ComposerMessage(text: 'Plan the refactor'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board, isNull);
 
     transport.update({
       'sessionUpdate': 'plan',
@@ -762,7 +813,23 @@ void main() {
     await tester.pump();
 
     expect(session.todos, hasLength(2));
-    expect(find.byType(TodoPanel), findsOneWidget);
+    expect(find.byType(TodoDock), findsOneWidget);
+    expect(
+      tester.widget<TodoDock>(find.byType(TodoDock)).board!.items,
+      hasLength(2),
+    );
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(TodoDock),
+        matching: find.textContaining(
+          'Identify components that need refactoring',
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
     expect(
       find.text('Analyze the existing codebase structure'),
       findsOneWidget,
@@ -771,6 +838,15 @@ void main() {
       find.text('Identify components that need refactoring'),
       findsOneWidget,
     );
+    transport.update({
+      'sessionUpdate': 'plan_update',
+      'plan': {'entries': <Object?>[]},
+    });
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(session.todos, isEmpty);
+    expect(tester.widget<TodoDock>(find.byType(TodoDock)).board, isNull);
+    expect(find.text('Analyze the existing codebase structure'), findsNothing);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -870,7 +946,9 @@ void main() {
         expect(followUp, greaterThan(firstAnswer));
         expect(secondQuestion, greaterThan(followUp));
         expect(session.isStreaming, isFalse);
-        expect(find.byType(TodoPanel), findsOneWidget);
+        expect(find.byType(TodoDock), findsOneWidget);
+        expect(tester.widget<TodoDock>(find.byType(TodoDock)).board, isNull);
+        expect(session.todos.single.content, 'Replay task');
         expect(find.text('First answer'), findsOneWidget);
         expect(find.text('Follow-up answer'), findsOneWidget);
         expect(find.text('Second answer'), findsOneWidget);

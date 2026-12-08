@@ -46,6 +46,7 @@ import 'chat/side_panel/side_panel_controller.dart';
 import 'chat/side_panel/side_panel_view.dart';
 import 'chat/side_panel/web_page_opener.dart';
 import 'chat/widgets/hover_scroll_text.dart';
+import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_view.dart';
@@ -66,9 +67,12 @@ import 'ide/file_service.dart'
         IdeHostFiles,
         ideIsImagePath,
         fileByteSize,
+        fileStamp,
+        isLocalFileService,
         localizedFileError,
         readBytesThrough,
         readFileBytes;
+import 'kernel/antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -140,6 +144,7 @@ import 'remote/remote_browser.dart';
 import 'remote/remote_browser_view.dart';
 import 'remote/remote_customization_disk.dart';
 import 'remote/remote_files.dart';
+import 'remote/remote_host_dialog.dart';
 import 'remote/remote_location.dart';
 import 'remote/remote_status.dart';
 import 'remote/ssh_host.dart';
@@ -166,6 +171,9 @@ import 'workspace/new_chat_folder_bar.dart';
 import 'workspace/open_in_editor_button.dart';
 import 'workspace/pin_window_button.dart';
 import 'workspace/project_workspace.dart' show ProjectWorkspace;
+import 'workspace/temp_folder_stub.dart'
+    if (dart.library.io) 'workspace/temp_folder_io.dart'
+    show tempFolderRoots;
 import 'workspace/title_bar_double_click.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/window_header/window_header.dart';
@@ -454,6 +462,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         : keyboard.isControlPressed;
   }
 
+  /// Whether this window is the one in front of the app's windows.
+  bool get _windowInFront {
+    if (!_multi) return true;
+    if (widget.window case final window?) {
+      return identical(_windows?.active, window);
+    }
+    return WindowControls.activeViewId == _viewId;
+  }
+
   /// Whether the keyboard is in this window (each window's workbench sees
   /// every key).
   bool get _hasKeyboard {
@@ -661,6 +678,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     SshHosts.instance.passwords.ask = _askSshPassword;
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
+    // Only the currently viewed remote host may pop an interactive sign-in
+    // dialog during automatic startup restores; background hosts connect
+    // silently if cached credentials suffice and wait for Reconnect otherwise.
+    SshHosts.instance.activeHost = _activeSshHost;
     unawaited(_loadSshConfigHosts());
     FileDrops.listen(_viewId);
     if (_windows?.started ?? false) {
@@ -957,6 +978,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     );
   }
 
+  String? _activeSshHost() {
+    final location = (_agentThread ?? _workspace.current)?.project.path;
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        _workspace.sidebarHost;
+  }
+
   Future<SshPasswordAnswer?> _askSshPassword(
     SshPrompt prompt, {
     required bool keepable,
@@ -976,6 +1003,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
     if (SshHosts.instance.passwords.ask == _askSshPassword) {
       SshHosts.instance.passwords.ask = null;
+    }
+    if (SshHosts.instance.activeHost == _activeSshHost) {
+      SshHosts.instance.activeHost = null;
     }
     if (StashController.current case final stash?
         when stash.showPage == _showStash) {
@@ -1118,6 +1148,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         if (BrowserBridge.instance.supported)
           browserWelcomeCommandId: _showBrowserWelcome,
         modelWelcomeCommandId: _showModelWelcome,
+        if (_workspace.welcome != null) welcomeDemoCommandId: _showWelcomeDemo,
         ChatCommandIds.search: () => unawaited(_openPalette()),
         ..._sidePanelCommands(),
         ..._terminalCommands(),
@@ -1143,6 +1174,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (StashController.current != null)
         stashWelcomeCommandId: _showStashWelcome,
       modelWelcomeCommandId: _showModelWelcome,
+      if (_workspace.welcome != null) welcomeDemoCommandId: _showWelcomeDemo,
       // As the sidebar's New Agent button: a folder first, without one.
       if (_workspace.sidebarProjects.isNotEmpty)
         ChatCommandIds.newChat: _newAgent
@@ -1546,7 +1578,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ),
       paths: RemoteLocation.pathsOf(location),
       index: index,
-      home: project.host == null ? homeDirectory : null,
+      home: () => host.home,
     );
   }
 
@@ -1641,6 +1673,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ?action(browserWelcomeCommandId, Codicons.globe),
       ?action(stashWelcomeCommandId, Codicons.note),
       ?action(modelWelcomeCommandId, Codicons.sparkle),
+      ?action(welcomeDemoCommandId, Codicons.commentDiscussion),
       ?action(
         'workbench.action.toggleSidebarVisibility',
         Codicons.layoutSidebarLeft,
@@ -1771,6 +1804,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       label: commandCatalog[modelWelcomeCommandId]!.title,
       run: _showModelWelcome,
     ),
+    if (_workspace.welcome != null)
+      IdeCommand(
+        id: welcomeDemoCommandId,
+        category: 'Help',
+        label: commandCatalog[welcomeDemoCommandId]!.title,
+        run: _showWelcomeDemo,
+      ),
   ];
 
   // --- Feature tips ----------------------------------------------------------
@@ -1884,6 +1924,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   }
 
   /// Set Up a Model…, the command: what an upstream is, and adding one.
+  /// Opens the demo conversation a new user first sees, in the chat.
+  void _showWelcomeDemo() {
+    if (!mounted) return;
+    _showTipsChat();
+    unawaited(_workspace.showWelcomeDemo());
+  }
+
   void _showModelWelcome() {
     if (!mounted) return;
     unawaited(
@@ -2378,10 +2425,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// With windows of its own: in this one, unless ⌘ (Ctrl) was [held] or
   /// `window.openFilesInNewWindow` says a new one; from the chat's window,
   /// as the `code` command opens them.
-  void _openIdeFiles(List<String> paths, {bool held = false}) {
+  void _openIdeFiles(
+    List<String> paths, {
+    bool held = false,
+    bool local = false,
+  }) {
     if (paths.isEmpty) return;
     if (_multi) {
-      final targets = [for (final path in paths) CodeTarget(path)];
+      final targets = [
+        for (final path in paths) CodeTarget(path, local: local),
+      ];
       final newWindow = _windowSettings.fileInNewWindow(held: held);
       if (_ideWindow && !newWindow) {
         paths.forEach(_workspace.addRecentFile);
@@ -2395,7 +2448,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _workspace.layout = WorkspaceLayout.ide;
     _afterBuild(() async {
       for (final path in paths) {
-        await _ide?.openFile(path);
+        await _ide?.openFile(path, local: local);
       }
     });
   }
@@ -2405,16 +2458,19 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Future<void> _openLspSettings() async {
     final path = DataDirectory.current.lspSettingsFile;
     await ensureLspSettingsFile(path);
-    if (mounted) _openIdeFiles([path]);
+    if (mounted) _openIdeFiles([path], local: true);
   }
 
   Future<void> _pickIdeFiles() async {
     final held = _newWindowHeld;
+    final folder = _ideFolder;
     final paths = await WindowControls.pickOpenFiles(
-      directory: _ideFolder == _noFolder ? null : _ideFolder,
+      directory: folder == _noFolder || RemoteLocation.isRemote(folder)
+          ? null
+          : folder,
     );
     if (!mounted) return;
-    _openIdeFiles(paths, held: held);
+    _openIdeFiles(paths, held: held, local: true);
   }
 
   /// What the system asks to open (the `code` command, Finder's Open With,
@@ -2444,7 +2500,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     // One window, one folder: the last given.
     if (folders.lastOrNull case final folder?) _openIdeFolder(folder);
-    _openIdeFiles(files);
+    _openIdeFiles(files, local: true);
   }
 
   /// The IDE's Open Recent: the folders and files it opened, to open again.
@@ -2483,7 +2539,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         item(
           file,
           Codicons.file,
-          () => _openIdeFiles([file], held: _newWindowHeld),
+          () => _openIdeFiles(
+            [file],
+            held: _newWindowHeld,
+            local: !RemoteLocation.isRemote(file),
+          ),
         ),
     ];
     ide.showQuickPick(
@@ -2540,13 +2600,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     IdeDocument doc, {
     String? host,
   }) async {
+    final pathContext = space.pathsFor(doc);
     final directory = doc.isUntitled
         ? (space.hasFolder ? space.root : null)
-        : space.paths.dirname(doc.path);
-    final name = doc.isUntitled ? doc.path : space.paths.basename(doc.path);
+        : pathContext.dirname(doc.path);
+    final name = doc.isUntitled ? doc.path : pathContext.basename(doc.path);
     // A remote project's: its host's folders, not this machine's, where
-    // the save panel is.
-    if (host != null) {
+    // the save panel is. Local tabs opened alongside a remote project still
+    // save on this machine.
+    if (host != null && !doc.isLocal) {
       return _browseRemote(
         RemoteBrowseRequest(
           host: host,
@@ -2678,28 +2740,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _openIdeChat(folder, forked);
   }
 
-  /// Deletes [thread]'s conversation once confirmed, as the sidebar's
-  /// Delete asks.
-  Future<void> _confirmDeleteThread(AgentThread thread) async {
+  /// Deletes [thread]'s conversation at once, a moment left to undo it,
+  /// as the sidebar's Delete does.
+  void _deleteThread(AgentThread thread) {
     final l10n = context.l10n;
-    final title = thread.localizedTitle(l10n);
-    final choice = await showIdeDialog(
+    showUndoToast(
       context,
-      message: l10n.sidebarDeleteAgentTitle,
-      detail: [
-        thread.kernel.catalog == null
-            ? l10n.sidebarDeleteAgentMessage(title)
-            : l10n.sidebarDeleteAgentMessageKernel(title, thread.kernel.label),
-        // Its asides go with it.
-        if (_workspace.asidesOf(thread).length case final asides
-            when asides > 0)
-          l10n.sidebarDeleteAsidesToo(asides),
-      ].join(' '),
-      buttons: [l10n.commonDelete],
-      type: IdeDialogType.warning,
+      l10n.sidebarAgentDeleted(thread.localizedTitle(l10n)),
+      onUndo: _workspace.deleteLater([thread]),
+      shown: Workspace.deleteDelay,
     );
-    if (choice != 0) return;
-    _workspace.delete(thread);
   }
 
   /// The IDE's chat in [folder]: its tabs over the one shown, the agent
@@ -2765,7 +2815,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             onFork: (thread) => unawaited(_forkIdeChat(folder, thread)),
             onArchive: (thread) =>
                 _workspace.setArchived(thread, !thread.archived),
-            onDelete: (thread) => unawaited(_confirmDeleteThread(thread)),
+            onDelete: _deleteThread,
             historyOpen: historyFolder == folder,
             onHistory: () => historyFolder == folder
                 ? _closeIdeHistory(folder)
@@ -2805,8 +2855,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                           _ideHistory.value = null;
                           unawaited(_forkIdeChat(folder, thread));
                         },
-                        onDelete: (thread) =>
-                            unawaited(_confirmDeleteThread(thread)),
+                        onDelete: _deleteThread,
                         onDismiss: () => _closeIdeHistory(folder),
                       ),
               ),
@@ -3809,10 +3858,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final held = _newWindowHeld;
     late final OpenRemoteFlow flow;
     flow = OpenRemoteFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
       browse: _browseRemote,
       l10n: context.l10n,
-      added: _workspace.sshHosts,
+      addedHosts: () => _workspace.sshHosts,
       labelOf: _workspace.hostLabel,
       addressOf: (host) =>
           _workspace.sshServers[host]?.address ?? RemoteLocation.hostName(host),
@@ -3855,6 +3904,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       host: host,
       directory: RemoteLocation.pathsOf(location).dirname(path),
     );
+  }
+
+  /// Shows the remote host picker dialog for [request].
+  void _showRemoteHostPicker(RemoteHostPickRequest request) {
+    if (!mounted) return;
+    unawaited(showRemoteHostDialog(context, request));
   }
 
   /// The remote browser for [request]: the host by its name, the folders
@@ -3979,9 +4034,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     final host = RemoteLocation.hostOf(folder);
     if (host == null || host.isEmpty) return;
     final flow = OpenRemoteFileFlow(
-      show: showQuickPick,
+      show: _showRemoteHostPicker,
       browse: _browseRemote,
       l10n: context.l10n,
+      addedHosts: () => _workspace.sshHosts,
       hosts: SshHosts.instance,
       onOpen: (location) {
         if (!mounted) return;
@@ -4687,14 +4743,44 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       readBytes: _projectByteReaders[thread.project.path] ??= (path) =>
           readBytesThrough(files, path),
       sizeOf: (path) async => await byteSizeThrough(files, path) ?? 0,
+      fileStamp: isLocalFileService(files) ? fileStamp : null,
       paths: paths,
       roots: () =>
           _workspace.multiRootAt(thread.project.path)?.folders ?? const [],
+      shownRoots: () => _shownImageRoots(thread.project.path, paths),
       home: () => ProjectHost.of(thread.project.path).home,
       existsHere: _existsHere,
       openOnHost: (host, path, range) =>
           unawaited(_openOnHost(thread, embedded, host, path, range)),
     );
+  }
+
+  /// Managed and temporary folders on [location]'s host whose images may render
+  /// inline in chat messages even when created by a shell command or CLI tool
+  /// rather than a tracked file tool (Antigravity's `brain/` artifact
+  /// directory, BaoCode's `images/` directory, and the OS temp directories).
+  static List<String> _shownImageRoots(String location, p.Context paths) {
+    final host = ProjectHost.of(location);
+    if (host is LocalHost) {
+      return [
+        if (agyLocalBrainDir() case final brain? when brain.isNotEmpty) brain,
+        DataDirectory.current.imagesDir,
+        ...tempFolderRoots,
+      ];
+    }
+    final dataDir = host.dataDir;
+    return [
+      if (dataDir != null && dataDir.isNotEmpty) ...[
+        paths.join(dataDir, 'antigravity', 'home', 'antigravity-cli', 'brain'),
+        paths.join(dataDir, 'images'),
+      ],
+      if (paths.style == p.Style.posix) ...[
+        '/tmp',
+        '/private/tmp',
+        '/var/tmp',
+        '/private/var/folders',
+      ],
+    ];
   }
 
   /// Opens [request] in the side panel of the agent shown, as a file its
@@ -4797,6 +4883,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           request.path,
           label: label,
           read: () => _localFiles.read(request.path),
+          canTail: true,
         ),
       );
     }
@@ -4956,7 +5043,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       titleBarInset: !header && (showToggle || _sidebarAtRight)
           ? AppMetrics.trafficLightsWidth + 8
           : 12.0,
-      onOpenFile: (path) => _openIdeFiles([path]),
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
       island: AppColors.conversationSurface,
     );
   }
@@ -5355,6 +5442,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             _openChange(thread, change, original),
         onOpenCode: (path, start, end) => _openCode(thread, path, start, end),
         fileLinks: _fileLinks(thread, embedded: embedded),
+        followPlan: () => _windowInFront,
         onOpenTerminalTask: embedded
             ? (task) => _ide?.showTerminalTask(task.id)
             : (task) => _sidePanel.openTerminal(thread.session, task.id),
@@ -5674,10 +5762,17 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Shows [thread] in the IDE (its project's window, with the IDE's
   /// windows), the tab of its chat there, then [open]s in its workspace.
+  /// Already in that IDE here, opens directly without switching windows or
+  /// stealing focus.
   void _inIdeOf(
     AgentThread thread,
     Future<Object?> Function(IdeWorkspace ide) open,
   ) {
+    if (_showsIde &&
+        (_ideFolder == thread.project.path || _ideFolder == _noFolder)) {
+      unawaited(open(_ideSpace(_ideFolder)));
+      return;
+    }
     if (_windows case final windows? when _multi) {
       unawaited(() async {
         final window = await windows.showFolder(
@@ -5720,14 +5815,21 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!mounted) return;
     final space = _ideSpace(_ideFolder);
     for (final file in files) {
+      final isRemoteTarget = RemoteLocation.isRemote(file.path);
+      final path = isRemoteTarget
+          ? RemoteLocation.pathOf(file.path)
+          : file.path;
+      final local = file.local && !isRemoteTarget;
       if (file.line case final line?) {
         final at = LspPosition(
           math.max(0, line - 1),
           math.max(0, (file.column ?? 1) - 1),
         );
-        await space.openAt(file.path, LspRange(at, at));
+        await space.openAt(path, LspRange(at, at), local: local);
+      } else if (_ide case final ide?) {
+        await ide.openFile(path, local: local);
       } else {
-        await _ide?.openFile(file.path);
+        await space.open(path, local: local);
       }
     }
   }

@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
 import 'package:baocode/chat/chat_screen.dart';
 import 'package:baocode/chat/chat_session.dart';
 import 'package:baocode/chat/composer/composer.dart';
@@ -309,27 +310,14 @@ void main() {
       ['and lint', 'and docs'],
     );
 
-    session.send(const ComposerMessage(text: 'from mobile'));
+    // Resending puts the edited message back in its original slot (before
+    // "and lint"), not appended to the end (#1172).
+    session.send(const ComposerMessage(text: 'then the unit tests'));
     await tester.pump(const Duration(milliseconds: 100));
     expect(
       [for (final (_, item) in session.queued) item.text],
-      ['and lint', 'and docs', 'from mobile'],
+      ['then the unit tests', 'and lint', 'and docs'],
     );
-
-    // The desktop composer still resends into the original slot.
-    composer.controller.replace(
-      0,
-      composer.controller.length,
-      'then the unit tests',
-    );
-    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump(const Duration(milliseconds: 100));
-    expect(
-      [for (final (_, item) in session.queued) item.text],
-      ['then the unit tests', 'and lint', 'and docs', 'from mobile'],
-    );
-    expect(await session.cancelQueued(session.queued.last.$1), isTrue);
-    await tester.pump(const Duration(milliseconds: 100));
 
     await tester.tap(
       find.descendant(of: panel, matching: find.byIcon(Codicons.trash)).first,
@@ -859,10 +847,208 @@ void main() {
     );
   });
 
-  testWidgets('after a turn, its suggested replies show over the composer: '
-      'Tab takes the first, a click puts one in, a double click sends it', (
+  testWidgets(
+    'a plan written is not opened automatically while the chat is '
+    'offstage or followPlan is false, while clicking its card still opens it',
+    (tester) async {
+      final cli = FakeCli();
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) =>
+            ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+        kernelContext: const KernelContext(cwd: '/p'),
+        openReview: (root, {session}) async => null,
+      );
+      addTearDown(session.dispose);
+      final opened = <FileOpenRequest>[];
+      var allowFollow = false;
+      var ticking = false;
+      late StateSetter rebuild;
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: StatefulBuilder(
+            builder: (context, setState) {
+              rebuild = setState;
+              return TickerMode(
+                enabled: ticking,
+                child: ChatScreen(
+                  session: session,
+                  fileLinks: FileLinkTarget(open: opened.add),
+                  followPlan: () => allowFollow,
+                ),
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pump();
+      session.send(const ComposerMessage(text: 'plan the input box'));
+      await tester.pump(const Duration(milliseconds: 100));
+
+      const plan = '/home/me/.claude/plans/tall-input.md';
+      void write(String id) {
+        cli
+          ..push({
+            'type': 'assistant',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'assistant',
+              'content': [
+                {
+                  'type': 'tool_use',
+                  'id': id,
+                  'name': 'Write',
+                  'input': {
+                    'file_path': plan,
+                    'content': '# Grow the input\n\nLet it grow with its text.',
+                  },
+                },
+              ],
+            },
+          })
+          ..push({
+            'type': 'user',
+            'parent_tool_use_id': null,
+            'message': {
+              'role': 'user',
+              'content': [
+                {'type': 'tool_result', 'tool_use_id': id, 'content': 'ok'},
+              ],
+            },
+            'tool_use_result': {'type': 'create', 'filePath': plan},
+          });
+      }
+
+      // Offstage and followPlan false: does not auto-open.
+      write('w1');
+      await tester.pump();
+      expect(opened, isEmpty);
+
+      // Onstage, but followPlan false (e.g. background window): does not auto-open.
+      rebuild(() => ticking = true);
+      await tester.pump();
+      write('w2');
+      await tester.pump();
+      expect(opened, isEmpty);
+
+      // Clicking the PlanCard still opens it explicitly.
+      await tester.tap(find.byType(PlanCard));
+      expect(opened.map((r) => r.path), [plan]);
+
+      // Offstage again even with followPlan true: does not auto-open.
+      rebuild(() {
+        allowFollow = true;
+        ticking = false;
+      });
+      await tester.pump();
+      write('w3');
+      await tester.pump();
+      expect(opened, hasLength(1));
+
+      // Both onstage and followPlan true: auto-opens.
+      rebuild(() => ticking = true);
+      await tester.pump();
+      write('w4');
+      await tester.pump();
+      expect(opened.map((r) => r.path), [plan, plan]);
+      cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+      await tester.pump(const Duration(milliseconds: 300));
+    },
+  );
+
+  testWidgets('normalizes legacy slashed-drive Windows plan paths when opening', (
     tester,
   ) async {
+    final cli = FakeCli();
+    late final KernelDescriptor descriptor;
+    descriptor = KernelDescriptor(
+      id: 'claude-code',
+      label: 'Claude Code',
+      icon: Icons.auto_awesome_rounded,
+      description: '',
+      create: (context) =>
+          ClaudeCodeKernel(descriptor, context, start: (_) async => cli),
+    );
+    final session = ChatSession(
+      kernel: descriptor,
+      kernels: [descriptor],
+      historyCount: 0,
+      kernelContext: const KernelContext(cwd: r'E:\work\app'),
+      openReview: (root, {session}) async => null,
+    );
+    addTearDown(session.dispose);
+    final opened = <FileOpenRequest>[];
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: ChatScreen(
+          session: session,
+          fileLinks: FileLinkTarget(open: opened.add, paths: p.windows),
+        ),
+      ),
+    );
+    await tester.pump();
+    session.send(const ComposerMessage(text: 'plan the refund flow'));
+    await tester.pump(const Duration(milliseconds: 100));
+
+    const rawPlan =
+        '/E:/Data/BaoCode/antigravity/home/antigravity-cli/brain/s1/implementation_plan.md';
+    const normalizedPlan =
+        r'E:\Data\BaoCode\antigravity\home\antigravity-cli\brain\s1\implementation_plan.md';
+    cli
+      ..push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'assistant',
+          'content': [
+            {
+              'type': 'tool_use',
+              'id': 'w1',
+              'name': 'Write',
+              'input': {
+                'file_path': rawPlan,
+                'content': '# Refund plan\n\nDetails.',
+              },
+            },
+          ],
+        },
+      })
+      ..push({
+        'type': 'user',
+        'parent_tool_use_id': null,
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'tool_result', 'tool_use_id': 'w1', 'content': 'ok'},
+          ],
+        },
+        'tool_use_result': {'type': 'create', 'filePath': rawPlan},
+      });
+    await tester.pump();
+    expect(opened.map((r) => r.path), [normalizedPlan]);
+    expect(opened.single.plan, isTrue);
+
+    await tester.tap(find.byType(PlanCard));
+    expect(opened.map((r) => r.path), [normalizedPlan, normalizedPlan]);
+
+    cli.push({'type': 'result', 'subtype': 'success', 'is_error': false});
+    await tester.pump(const Duration(milliseconds: 300));
+  });
+
+  testWidgets('after a turn, its suggested replies show over the composer: '
+      'Tab takes the first, a click puts one in, ⌘ more, a double click '
+      'sends one', (tester) async {
     final session = await pumpSession(tester, MockKernels.claudeCode);
     session.send(const ComposerMessage(text: '把输入框改成随内容增高'));
     await tester.pump();
@@ -879,6 +1065,10 @@ void main() {
       // Never their tags, while written.
       expect(
         find.textContaining(ReplySuggestions.tag, findRichText: true),
+        findsNothing,
+      );
+      expect(
+        find.textContaining(ReplySuggestions.buttonTag, findRichText: true),
         findsNothing,
       );
       await tester.pump(const Duration(milliseconds: 100));
@@ -899,6 +1089,10 @@ void main() {
     );
     expect(
       find.textContaining(ReplySuggestions.tag, findRichText: true),
+      findsNothing,
+    );
+    expect(
+      find.textContaining(ReplySuggestions.buttonTag, findRichText: true),
       findsNothing,
     );
 
@@ -928,13 +1122,79 @@ void main() {
     // At once, not once it is no double click.
     await tester.pump();
     expect(editor.controller.text, MockScript.suggestions[1]);
-    // The bar kept for a second click till then; gone after.
-    expect(bar, findsOneWidget);
+    // The bar kept while the composer holds just it, it picked there.
     await tester.pump(kDoubleTapTimeout);
+    await tester.pump();
+    expect(bar, findsOneWidget);
+    expect(tester.widget<ReplySuggestionBar>(bar).picked, [
+      MockScript.suggestions[1],
+    ]);
+    expect(session.isStreaming, isFalse);
+
+    // ⌘ held, for the system too: another put in beside it, on a line of
+    // its own, as clicked.
+    final window = const MethodChannel('baocode/window');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      window,
+      (call) async => call.method == 'heldModifiers'
+          ? {'shift': false, 'control': false, 'alt': false, 'meta': true}
+          : null,
+    );
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        window,
+        null,
+      ),
+    );
+    Future<void> metaTap(String said) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.tap(
+        find.descendant(
+          of: bar,
+          matching: find.textContaining(said, findRichText: true),
+        ),
+      );
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pump();
+    }
+
+    await metaTap(MockScript.suggestions[0]);
+    expect(
+      editor.controller.text,
+      '${MockScript.suggestions[1]}\n${MockScript.suggestions[0]}',
+    );
+    // Clicked again so, not sent as a double click: taken out.
+    await metaTap(MockScript.suggestions[0]);
+    expect(session.isStreaming, isFalse);
+    expect(editor.controller.text, MockScript.suggestions[1]);
+    await tester.pump(kDoubleTapTimeout);
+    await metaTap(MockScript.suggestions[2]);
+    expect(tester.widget<ReplySuggestionBar>(bar).picked, [
+      MockScript.suggestions[1],
+      MockScript.suggestions[2],
+    ]);
+    // A click without it: that one alone, in place of them.
+    await tester.pump(kDoubleTapTimeout);
+    await tester.tap(
+      find.descendant(
+        of: bar,
+        matching: find.textContaining(
+          MockScript.suggestions[0],
+          findRichText: true,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(editor.controller.text, MockScript.suggestions[0]);
+    // Something typed after: gone, once faded.
+    editor.controller.replace(
+      editor.controller.length,
+      editor.controller.length,
+      '，然后',
+    );
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 200));
     expect(bar, findsNothing);
-    expect(session.isStreaming, isFalse);
 
     // A double click sends it as it is.
     editor.controller.replace(0, editor.controller.length, '');

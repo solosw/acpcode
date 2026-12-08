@@ -16,6 +16,7 @@ import '../../ide/git/git_repository.dart';
 import '../../ide/git/ide_git_log_view.dart'
     show IdeGitLogView, IdeGitWorktreeChoice;
 import '../../ide/git/ide_git_commit_panel.dart';
+import '../../ide/git/repository_scan.dart' show ideActiveRepositories;
 import '../../ide/git/scm_host.dart';
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
@@ -592,16 +593,22 @@ class AgentSidePanelView extends StatelessWidget {
   /// on under theirs.
   static Color get _titleBorder => IdeTabStrip.border ?? AppColors.partBorder;
 
-  /// The repository whose changes show: the one picked of [repositories]
-  /// (their first until one is), else [git].
+  /// [repositories] with non-repository folders left out once any other is a
+  /// repository (or still loading).
+  List<(String root, IdeGitRepository git)> get _activeRepositories =>
+      ideActiveRepositories(repositories);
+
+  /// The repository whose changes show: the one picked of
+  /// [_activeRepositories] (their first until one is), else [git].
   IdeGitRepository? get _git {
     if (!_isWorkspace && repositories.isEmpty) return git;
+    final active = _activeRepositories;
     final picked = switch (session.root) {
       final root? => panel.repositoryOf(root),
       null => null,
     };
-    return repositories.where((r) => r.$1 == picked).firstOrNull?.$2 ??
-        repositories.firstOrNull?.$2;
+    return active.where((r) => r.$1 == picked).firstOrNull?.$2 ??
+        active.firstOrNull?.$2;
   }
 
   /// Every repository the changes page counts.
@@ -756,6 +763,7 @@ class AgentSidePanelView extends StatelessWidget {
                 watch: watchDirectory,
               ),
               root: explorer.root,
+              roots: roots,
               titleBorder: _titleBorder,
               background: AppColors.code,
               titleActions: [
@@ -1411,6 +1419,7 @@ class AgentSidePanelView extends StatelessWidget {
     formatter: tab.request.local ? null : formatter,
     // Shown as a file, on this machine (see FileOpenScope.showLocal).
     files: tab.request.local ? _localFiles : files,
+    watchDirectory: tab.request.local ? null : watchDirectory,
     root: tab.request.local ? null : _rootOf(tab.path),
     readBytes: tab.request.local ? readFileBytes : readBytes,
     paths: tab.request.local ? null : paths,
@@ -2363,7 +2372,7 @@ class _SidePanelScmHost implements IdeScmHost {
 
   @override
   List<(String root, IdeGitRepository git)> get repositories =>
-      view.repositories;
+      view._activeRepositories;
 
   @override
   IdeGitRepository? get git => view._git;
@@ -2372,7 +2381,7 @@ class _SidePanelScmHost implements IdeScmHost {
   void selectRepository(IdeGitRepository git) {
     final root = view.session.root;
     if (root == null) return;
-    for (final (folder, of) in view.repositories) {
+    for (final (folder, of) in view._activeRepositories) {
       if (identical(of, git)) {
         view.panel.selectRepository(root, folder);
         return;

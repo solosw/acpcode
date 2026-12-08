@@ -149,7 +149,9 @@ void main() {
     expect(host.enabled, isTrue);
     expect(_pairCode, findsOneWidget);
     expect(
-      find.text('On, reachable through relay-us1.baocode.dev'),
+      find.text(
+        'On, reachable through ${Uri.parse(defaultLinkRelays.first).host}',
+      ),
       findsOneWidget,
     );
 
@@ -310,8 +312,7 @@ void main() {
       ),
     );
     await tester.pump();
-    final us1 = Uri.parse(defaultLinkRelays.first).host;
-    final hk1 = Uri.parse(defaultLinkRelays[1]).host;
+    final hk1 = Uri.parse(defaultLinkRelays.first).host;
     // Folded: only how they are chosen.
     expect(find.text('Automatic'), findsOneWidget);
     await tester.tap(find.text('Relays'));
@@ -346,42 +347,36 @@ void main() {
       await tester.pump();
     }
 
-    // Listed: the one in use at first, shown in use; another added after
-    // it; no address to type.
+    // Listed: the one in use at first, shown in use; no address to type.
     await pick('Automatic', 'Your List');
     expect(host.relays, [defaultLinkRelays.first]);
-    expect(find.text('1. $us1'), findsOneWidget);
+    expect(find.text('1. $hk1'), findsOneWidget);
     expect(find.text('In use'), findsOneWidget);
     expect(find.byType(TextField), findsNothing);
-    await pick('Choose…', hk1);
-    expect(host.relays, [defaultLinkRelays.first, defaultLinkRelays[1]]);
-    expect(find.text('2. $hk1'), findsOneWidget);
 
-    // Custom, last: its address typed, added once it is one.
+    // Custom, second: its address typed, added once it is one.
     await pick('Choose…', 'Custom');
     expect(find.byType(TextField), findsOneWidget);
     await typeIn('not an address');
     expect(find.textContaining('Not a relay address'), findsOneWidget);
-    expect(host.relays, hasLength(2));
+    expect(host.relays, hasLength(1));
     await typeIn('relay.example.com:8443');
     expect(host.relays.last, 'https://relay.example.com:8443');
-    expect(find.text('3. relay.example.com:8443'), findsOneWidget);
+    expect(find.text('2. relay.example.com:8443'), findsOneWidget);
     expect(find.textContaining('Not a relay address'), findsNothing);
     expect(find.byType(TextField), findsNothing);
 
     // Moved up to the first: bound to it alone.
-    await press('Move Up', 2);
     await press('Move Up', 1);
     expect(host.relays, [
       'https://relay.example.com:8443',
       defaultLinkRelays.first,
-      defaultLinkRelays[1],
     ]);
     expect(host.activeRelay, 'https://relay.example.com:8443');
     await tester.tap(find.text('Relays'));
     await tester.pump();
     expect(
-      find.text('Your List · relay.example.com:8443 → $us1 → $hk1'),
+      find.text('Your List · relay.example.com:8443 → $hk1'),
       findsOneWidget,
     );
     await tester.tap(find.text('Relays'));
@@ -389,10 +384,9 @@ void main() {
 
     // Removed down to one: that one cannot be.
     await press('Remove', 0);
+    expect(host.relays, [defaultLinkRelays.first]);
     await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
-    await press('Remove', 0);
-    expect(host.relays, [defaultLinkRelays[1]]);
+    expect(host.relays, [defaultLinkRelays.first]);
   });
 
   testWidgets('direct only: no relay kept, its port typed and kept alone', (
@@ -422,8 +416,8 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    Future<void> typeIn(String text) async {
-      await tester.enterText(find.byType(TextField), text);
+    Future<void> typeIn(Finder field, String text) async {
+      await tester.enterText(field, text);
       await tester.testTextInput.receiveAction(TextInputAction.done);
       await tester.pump();
       await tester.pump();
@@ -433,21 +427,58 @@ void main() {
     expect(host.relayMode, LinkRelayMode.direct);
     expect(host.relays, isEmpty);
     expect(find.text('On, direct only'), findsOneWidget);
-    // The port, and where it can be reached: none yet, its address is the
-    // LAN's alone.
+    // The port, public address, and where it can be reached: none yet, its
+    // address is the LAN's alone.
     expect(find.text('Direct Port'), findsOneWidget);
+    expect(find.text('Public Address or DDNS'), findsOneWidget);
     expect(find.text('Direct Address'), findsOneWidget);
+    expect(find.text('Automatic Port Mapping'), findsOneWidget);
     expect(find.textContaining('No public address yet'), findsOneWidget);
 
-    await typeIn('51000');
+    final portField = find.byType(TextField).first;
+    final publicField = find.byType(TextField).at(1);
+
+    await typeIn(portField, '51000');
     expect(host.linkPort, 51000);
-    await typeIn('80');
+    await typeIn(portField, '80');
     expect(host.linkPort, 51000);
     expect(find.textContaining('1024 to 65535'), findsOneWidget);
 
+    // Invalid public address shows error; valid DDNS updates Direct Address.
+    await typeIn(publicField, 'https://bad.example.com');
+    expect(host.publicAddress, isNull);
+    expect(find.textContaining('optional port (1–65535)'), findsOneWidget);
+
+    await typeIn(publicField, 'my-mac.ddns.net');
+    expect(host.publicAddress, 'my-mac.ddns.net');
+    expect(find.text('my-mac.ddns.net:51000'), findsOneWidget);
+
+    // Toggle automatic port mapping off and back on.
+    expect(host.portmap, isTrue);
+    await tester.ensureVisible(find.text('Automatic Port Mapping'));
+    await tester.tap(find.text('Automatic Port Mapping'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    expect(host.portmap, isFalse);
+    expect(platform.boundPortmap, isFalse);
+
+    // Switching back to Automatic keeps Public Address visible while portmap is off.
+    await tester.ensureVisible(find.text('Direct Only'));
     await pick('Direct Only', 'Automatic');
     expect(host.relays, defaultLinkRelays);
     expect(find.text('Direct Port'), findsNothing);
+    expect(find.text('Automatic Port Mapping'), findsOneWidget);
+    expect(find.text('Public Address or DDNS'), findsOneWidget);
+
+    // Clearing public address and re-enabling portmap hides the public address field in Automatic mode.
+    await typeIn(find.byType(TextField), '');
+    expect(host.publicAddress, isNull);
+    await tester.ensureVisible(find.text('Automatic Port Mapping'));
+    await tester.tap(find.text('Automatic Port Mapping'));
+    await tester.pumpAndSettle();
+    expect(host.portmap, isTrue);
+    expect(find.text('Public Address or DDNS'), findsNothing);
   });
 
   testWidgets('remote screen toggles enforce view before control and persist', (

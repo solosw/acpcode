@@ -43,7 +43,10 @@ BaoCode's upstream design centers on Claude Code and its tools, skills, plugins,
 - **Goals.** Type `/goal` and what you want done, and Claude keeps working until it is met, with the goal and its progress above the input.
 - **A rich-text input.** Code copied from the editor arrives as a reference to its file and lines; pasted images and dropped files sit where you put them in the sentence.
 - **Fast IDE.** An editor, a terminal and Source Control with a commit graph, built in. Claude Code drafts your commit messages. VS Code, IntelliJ, Sublime and Atom keymaps, and language servers.
-- **Your VS Code themes.** The editor, the conversation and the sidebar all follow them.
+- **Your VS Code themes.** The editor, the conversation and the sidebar all follow them. Customize theme colors and choose separate light and dark themes for automatic switching.
+- **Antigravity ACP.** Install and sign in to Antigravity CLI from model settings, then choose its models for local or SSH conversations. BaoCode talks directly to the CLI through ACP.
+- **Live progress and review.** Follow the agent’s task progress above the composer, keep panel expansion state while switching conversations, and optionally always accept file changes.
+- **File formats and logs.** Detect and switch text encodings, edit TOML, and follow read-only logs live. Local files dropped into SSH windows open as local tabs.
 - **Skills, MCP servers and more.** Plugins, MCP servers, skills, subagents, rules, commands and hooks in one place, for you or for a single project.
 - **Any model.** Add an upstream that speaks Anthropic's API, OpenAI's Chat Completions or OpenAI's Responses; a local proxy translates between it and Claude Code. Keys stay in the system keychain.
 - **Remote projects over SSH.** The window stays on your machine; files, Git, search, terminals, language servers and Claude Code run on the remote host (Linux, x64 or arm64).
@@ -116,6 +119,6 @@ BaoCode is licensed under the [GNU General Public License v3.0](LICENSE)
 own licenses, found next to them in the source tree.
 
 BaoCode is an independent project, not affiliated with or endorsed by
-Anthropic.
+Anthropic or Google.
 
 <img width="300" height="356" alt="image" src="https://github.com/user-attachments/assets/d8288f00-a7f6-41fd-8cbb-f99acfe59418" />

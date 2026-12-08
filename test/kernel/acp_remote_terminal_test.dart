@@ -371,8 +371,8 @@ void main() {
       expect((await h.call('terminal/wait_for_exit', first))['exitCode'], 137);
       expect((await h.call('terminal/output', second))['exitStatus'], isNull);
       final tasks = h.events.whereType<TasksReported>().last.tasks;
-      expect(tasks.firstWhere((t) => t.id == first).canStop, isFalse);
-      expect(tasks.firstWhere((t) => t.id == second).canStop, isTrue);
+      expect(tasks.firstWhere((t) => t.id == first).stoppable, isFalse);
+      expect(tasks.firstWhere((t) => t.id == second).stoppable, isTrue);
       await h.call('terminal/release', second);
     },
   );

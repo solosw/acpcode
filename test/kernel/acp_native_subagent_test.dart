@@ -334,7 +334,7 @@ void main() {
       await pumpEventQueue();
       expect(h.tasks, hasLength(1));
       expect(h.tasks.single.kind, KernelTaskKind.agent);
-      expect(h.tasks.single.canStop, isFalse);
+      expect(h.tasks.single.stoppable, isFalse);
       expect(h.agent('child').description, 'Agent child');
       expect(h.agent('child').prompt, isNull); // Role is not an instruction.
       expect(
@@ -466,7 +466,7 @@ void main() {
       expect(h.agent('a').description, 'Subagent');
       expect(h.agent('a').activity, isNull);
       expect(h.agent('a').startedAt, started);
-      expect(h.tasks.single.canStop, isFalse);
+      expect(h.tasks.single.stoppable, isFalse);
     },
   );
 

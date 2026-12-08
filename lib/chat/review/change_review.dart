@@ -2,11 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:bao_remote/client.dart' show RemoteReviewStore;
+import 'package:bao_agent/encoding.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
 import '../../platform/native_path.dart';
 import '../../remote/remote_location.dart';
+import '../auto_keep_changes_setting.dart';
 import '../chat_models.dart';
 import '../../kernel/kernel_event.dart' show FileEdited, FileSnapshot;
 import 'review_store.dart';
@@ -147,7 +149,11 @@ class ChangeReview extends ChangeNotifier {
     p.Context? paths,
     this.realRoot,
     this._ownsStore = false,
-  }) : _paths = paths ?? (_store is RemoteReviewStore ? p.posix : p.context);
+    bool Function()? autoKeep,
+  }) : _autoKeep = autoKeep ?? _defaultAutoKeep,
+       _paths = paths ?? (_store is RemoteReviewStore ? p.posix : p.context);
+
+  static bool _defaultAutoKeep() => AutoKeepChangesSetting.current();
 
   /// The review of the agent working in [root], continuing what [session]
   /// left; null where there can be none (see [openReviewStore]).
@@ -155,6 +161,7 @@ class ChangeReview extends ChangeNotifier {
     String root, {
     String? session,
     Future<void>? cancel,
+    bool Function()? autoKeep,
   }) async {
     final store = await openReviewStore(root, cancel: cancel);
     if (store == null) return null;
@@ -171,6 +178,7 @@ class ChangeReview extends ChangeNotifier {
           paths: paths,
           realRoot: realRoot,
           ownsStore: true,
+          autoKeep: autoKeep,
         );
       }
       return await resume(
@@ -180,6 +188,7 @@ class ChangeReview extends ChangeNotifier {
         paths: paths,
         realRoot: realRoot,
         ownsStore: true,
+        autoKeep: autoKeep,
       );
     } on Object {
       if (store case final RemoteReviewStore remote) remote.dispose();
@@ -196,6 +205,7 @@ class ChangeReview extends ChangeNotifier {
     p.Context? paths,
     String? realRoot,
     bool ownsStore = false,
+    bool Function()? autoKeep,
   }) async {
     final review = ChangeReview(
       store,
@@ -203,6 +213,7 @@ class ChangeReview extends ChangeNotifier {
       paths: paths,
       realRoot: realRoot,
       ownsStore: ownsStore,
+      autoKeep: autoKeep,
     );
     try {
       await review._load(session);
@@ -216,6 +227,7 @@ class ChangeReview extends ChangeNotifier {
   final ReviewStore _store;
   final bool _ownsStore;
   final p.Context _paths;
+  final bool Function() _autoKeep;
 
   /// The agent's directory (on its host): a path it tells relative is in
   /// it.
@@ -560,6 +572,7 @@ class ChangeReview extends ChangeNotifier {
       if (entry == null) return;
       if (entry.writing > 0) entry.writing--;
       await _taken(entry, key, turn: turn);
+      if (_autoKeep() && entry.writing == 0) _entries.remove(key);
       await _refresh();
       await _persist();
     });
@@ -710,14 +723,19 @@ class ChangeReview extends ChangeNotifier {
         if (found == null) return null;
         final after = found.blob;
         if (after == null || after.isLink) return null;
-        final now = utf8.decode(await _store.read(after), allowMalformed: true);
+        final decoded = decodeTextBytes(await _store.read(after));
         final text = switch (original) {
-          OriginalByPatch(:final diff) => unpatch(now, diff),
-          OriginalByEdits() => original.undo(now),
+          OriginalByPatch(:final diff) => unpatch(decoded.text, diff),
+          OriginalByEdits() => original.undo(decoded.text),
           OriginalText() => null,
         };
         if (text == null) return null;
-        return (base: await _store.store(utf8.encode(text), mode: after.mode));
+        return (
+          base: await _store.store(
+            TextEncodings.encode(text, decoded.encoding),
+            mode: after.mode,
+          ),
+        );
     }
   }
 
@@ -775,6 +793,15 @@ class ChangeReview extends ChangeNotifier {
   /// [changes] anew, with their line counts.
   Future<void> _refresh() async {
     _hints.removeWhere((path) => !_unseen.containsKey(path));
+    if (_autoKeep()) {
+      _unseen.clear();
+      _entries.removeWhere((_, entry) => entry.writing == 0);
+      if (_changes.isNotEmpty) {
+        _changes = const [];
+        if (!_disposed) notifyListeners();
+      }
+      return;
+    }
     _entries.removeWhere((_, entry) => !entry.pending && entry.writing == 0);
     final listed = <FileChange>[];
     for (final path in _entries.keys.toList()..sort()) {
@@ -1106,7 +1133,7 @@ class ChangeReview extends ChangeNotifier {
     return () async {
       final base = _entries[key]?.base;
       if (base == null) return '';
-      return utf8.decode(await _store.read(base), allowMalformed: true);
+      return decodeTextBytes(await _store.read(base)).text;
     };
   }
 
@@ -1244,7 +1271,9 @@ class ChangeReview extends ChangeNotifier {
         }
       }
       _persisted = '$session\x00$data';
+      final hadPending = _entries.isNotEmpty || _unseen.isNotEmpty;
       await _refresh();
+      if (_autoKeep() && hadPending) await _persist();
     } on Object {
       // Begun anew.
       _entries.clear();

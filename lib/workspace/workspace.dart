@@ -32,6 +32,7 @@ import 'editor_launcher.dart';
 import 'preference_store.dart';
 import 'project_workspace.dart';
 import 'temp_folder_stub.dart' if (dart.library.io) 'temp_folder_io.dart';
+import 'welcome.dart';
 
 /// The arrangement of the project and its conversation in the window.
 enum WorkspaceLayout { chat, ide }
@@ -200,6 +201,17 @@ class AgentThread {
   /// The user named it: a title generated meanwhile is dropped.
   bool _named = false;
 
+  /// The app's auxiliary titler is generating a title for it.
+  bool _titling = false;
+
+  /// The app already titled it (by its auxiliary titler or image name):
+  /// a backend's automatic title does not overwrite it.
+  bool _titledByApp = false;
+
+  /// A backend's automatic title (e.g. Antigravity's) received while the
+  /// auxiliary titler is still running; used only if the titler gives none.
+  String? _fallbackTitle;
+
   /// Last time it started, stopped, or asked something.
   DateTime updatedAt;
   bool pinned;
@@ -214,6 +226,11 @@ class AgentThread {
   /// Since when it has been waiting on the user ([ThreadStatus.needsInput]).
   DateTime? get needsInputSince => _needsInputSince;
   DateTime? _needsInputSince;
+
+  /// Since when it has been running ([ThreadStatus.running]), including
+  /// background tasks.
+  DateTime? get runningSince => _runningSince;
+  DateTime? _runningSince;
 
   /// The pending approval or question, without opening a closed session.
   InteractionRequest? get pendingInteraction => _session?.pendingInteraction;
@@ -323,6 +340,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     this.defaultTaskDirectory,
     this.userSettings,
     ResumeAfterReset? resumes,
+    this.welcome,
   }) : _projects = [...projects],
        resumes = resumes ?? ResumeAfterReset.current,
        icons = icons ?? IconLibrary(),
@@ -408,10 +426,59 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     return _openProject(path);
   }
 
+  /// What a new user is set up with, the first time: a folder to work in
+  /// and the demo conversation there (see [_welcomeNew]). None, nothing.
+  final Welcome? welcome;
+
   List<Project> get projects => List.unmodifiable(_projects);
   final List<Project> _projects;
 
-  List<AgentThread> get threads => List.unmodifiable(_threads);
+  /// Whether [path] is a saved, visible remote project that may be reopened by
+  /// a local launcher. This deliberately does not accept an arbitrary host or
+  /// directory from an external request.
+  bool isSavedVisibleRemoteProject(String path) {
+    final host = RemoteLocation.hostOf(path);
+    if (!RemoteLocation.isRemote(path) || host == null || host.isEmpty) {
+      return false;
+    }
+    final project = _projects
+        .where((project) => project.path == path)
+        .firstOrNull;
+    if (project != null) return !isHidden(project);
+    if (!_folders.contains(path) && !_recentFolders.contains(path)) {
+      return false;
+    }
+    return !_hiddenProjects.containsKey(path) && !_hiding.contains(path);
+  }
+
+  /// Whether [path] is a remote file the user already opened here (e.g. from
+  /// the File menu's Open Recent) on a host that is still known and visible.
+  bool isSavedVisibleRemoteFile(String path) {
+    final host = RemoteLocation.hostOf(path);
+    if (!RemoteLocation.isRemote(path) || host == null || host.isEmpty) {
+      return false;
+    }
+    if (!_recentFiles.contains(path)) return false;
+    if (_sshHosts.contains(host)) return true;
+    for (final project in _projects) {
+      if (project.host == host && !isHidden(project)) return true;
+    }
+    for (final folder in [..._folders, ..._recentFolders]) {
+      if (RemoteLocation.hostOf(folder) == host &&
+          !_hiddenProjects.containsKey(folder) &&
+          !_hiding.contains(folder)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The agents, but those about to be deleted ([deleteLater]).
+  List<AgentThread> get threads => List.unmodifiable(
+    _deleting.isEmpty
+        ? _threads
+        : _threads.where((t) => !_deleting.contains(t)),
+  );
   final List<AgentThread> _threads = [];
 
   /// The open agent, the one focused where several show; null only while
@@ -466,6 +533,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     for (final workspace in _workspaces.values) {
       _project(workspace.path);
     }
+    final remoteToList = <Project>[];
     for (final folder in _folders) {
       if (listed.contains(folder)) continue;
       final project = _project(folder);
@@ -477,9 +545,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (isHidden(project)) {
         _unlisted.add(folder);
       } else {
-        unawaited(_listKept(project, discoverAcp: false));
+        remoteToList.add(project);
       }
     }
+    final demo = await _welcomeNew();
     // Only once all were read: what one failed to list is not gone. Nor
     // while remote projects' sessions are still to be listed (or cannot
     // be, their host away): what is kept of those must stay.
@@ -495,12 +564,139 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     _restoreChatView();
     if (!_disposed) resumes.resume = _resumeAfterReset;
-    if (_selected == null && _projects.isNotEmpty) {
+    if (_selected == null && demo != null) {
+      select(demo);
+    } else if (_selected == null && _projects.isNotEmpty) {
       create();
     } else {
       notifyListeners();
     }
     if (!_disposed) unawaited(_discoverAcpHistory());
+    // Trigger background remote session listing only after the active view /
+    // selected project is restored, and only for hosts currently shown in the
+    // sidebar or open in a window/pane. Other remote hosts stay idle in
+    // `_unlisted` until the user switches to them, avoiding simultaneous
+    // startup connections against shared jump hosts.
+    final openFolders = {
+      ?_ideFolder,
+      ..._windowFolders,
+      ?_selected?.project.path,
+    };
+    for (final project in remoteToList) {
+      if (listsHost(project.host) || openFolders.contains(project.path)) {
+        unawaited(_listKept(project));
+      } else {
+        _unlisted.add(project.path);
+      }
+    }
+  }
+
+  /// Whether a user was set up yet ([welcome]): once, the first time no
+  /// project was listed; never for one that had some.
+  bool _welcomed = false;
+
+  /// The demo conversation's folder and when it was first shown, while it
+  /// is listed (till deleted).
+  ({String folder, DateTime at})? _welcomeDemo;
+
+  /// The first time nothing is listed: [welcome]'s folder opened, and the
+  /// demo conversation in it. It is listed after as a kept one is, till
+  /// deleted; the one shown, the first time.
+  Future<AgentThread?> _welcomeNew() async {
+    final welcome = this.welcome;
+    if (welcome == null) return null;
+    var first = false;
+    if (!_welcomed) {
+      _welcomed = true;
+      if (_projects.isEmpty) {
+        final folder = await welcome.folder();
+        _welcomeDemo = (folder: folder, at: DateTime.now());
+        _openProject(folder);
+        first = true;
+      }
+      _save();
+    }
+    if (_welcomeDemo case (:final folder, :final at)) {
+      final demo = await _addDemo(welcome, folder, at);
+      if (first) return demo;
+    }
+    return null;
+  }
+
+  /// Opens the demo conversation, to play from the start: listed again if
+  /// it was deleted, in the folder it was in, else [welcome]'s.
+  Future<void> showWelcomeDemo() async {
+    final welcome = this.welcome;
+    if (welcome == null) return;
+    var demo = _threads
+        .where((thread) => thread.record?.id == WelcomeDemo.sessionId)
+        .firstOrNull;
+    if (demo == null) {
+      final folder = _welcomeDemo?.folder ?? await welcome.folder();
+      final at = DateTime.now();
+      _welcomeDemo = (folder: folder, at: at);
+      _removed.remove((
+        KernelRegistry.claudeCode.id,
+        null,
+        WelcomeDemo.sessionId,
+      ));
+      _openProject(folder);
+      _save();
+      demo = await _addDemo(welcome, folder, at);
+    }
+    if (demo == null || _disposed) return;
+    // Played already: from the start again.
+    if (canReload(demo)) reload(demo);
+    select(demo);
+  }
+
+  /// Lists the demo conversation, in [folder]: its note written there for
+  /// it, read as Claude Code's sessions are; played as it opens.
+  Future<AgentThread?> _addDemo(
+    Welcome welcome,
+    String folder,
+    DateTime at,
+  ) async {
+    final kernel = kernels
+        .where((kernel) => kernel.id == KernelRegistry.claudeCode.id)
+        .firstOrNull;
+    if (kernel == null ||
+        _removed.contains((kernel.id, null, WelcomeDemo.sessionId))) {
+      return null;
+    }
+    final demo = await welcome.demo(folder, l10n().localeName);
+    if (demo == null || _disposed) return null;
+    final project = _project(folder);
+    _addKept(
+      welcomeKernel(kernel, demo.recording),
+      project,
+      SessionRecord(
+        id: WelcomeDemo.sessionId,
+        title: l10n().welcomeDemoTitle,
+        updatedAt: at,
+        cwd: folder,
+        path: demo.path,
+      ),
+      // Played as it opens, after its note; again to whatever is sent.
+      opened: (session) {
+        session.healthAs = (health) =>
+            welcomeHealth(health, note: l10n().welcomeDemoNoModel);
+        void play() {
+          if (session.loadingHistory) return;
+          session.removeListener(play);
+          // Not from within the kernel's own event, as it is told.
+          scheduleMicrotask(
+            () => session.send(ComposerMessage(text: demo.recording.prompt)),
+          );
+        }
+
+        session.addListener(play);
+        play();
+      },
+    );
+    return _threads
+        .where((thread) => thread.record?.id == WelcomeDemo.sessionId)
+        .firstOrNull;
   }
 
   Future<void>? _refreshing;
@@ -880,8 +1076,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void _addKept(
     KernelDescriptor kernel,
     Project project,
-    SessionRecord session,
-  ) {
+    SessionRecord session, {
+    void Function(ChatSession session)? opened,
+  }) {
     if (_removed.contains((kernel.id, project.host, session.id))) return;
     // Listed already, or it is an agent of this run.
     if (_threads.any((thread) => _matchesHistory(thread, kernel, session))) {
@@ -906,7 +1103,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       archived: _archived.contains(id),
       open: () {
         final record = thread.record!;
-        return ChatSession(
+        final chat = ChatSession(
           kernel: kernel,
           kernels: kernels,
           kernelContext: KernelContext(
@@ -914,13 +1111,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             resume: record,
             // As it was left, or as a new agent starts.
             settings: _setUp(record.cwd, {
-              ..._preferredSettings,
+              ..._preferredSettingsFor(record.cwd),
               ...?_agentSettings[record.id],
             }),
             workspace: () => _kernelWorkspace(record.cwd),
           ),
           historyCount: 0,
         );
+        opened?.call(chat);
+        return chat;
       },
     );
     _add(thread);
@@ -1496,9 +1695,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       kernels.first;
   KernelDescriptor _preferredKernel;
 
-  /// The mode, model, context and effort a new agent starts with: the
-  /// last ones picked.
-  Map<String, String> get _preferredSettings => Map.unmodifiable(_settings);
+  /// The mode, model, context and effort a new agent starts with in [cwd]:
+  /// the last ones picked, with the last model kept apart for each SSH host
+  /// so a local model pick does not spill over onto remote servers (and vice
+  /// versa).
+  Map<String, String> _preferredSettingsFor(String? cwd) {
+    final host = cwd == null ? null : RemoteLocation.hostOf(cwd);
+    if (host == null) return Map.unmodifiable(_settings);
+    final result = Map<String, String>.of(_settings)
+      ..remove(KernelChoiceKind.model.name);
+    if (_hostModels[host] case final model?) {
+      result[KernelChoiceKind.model.name] = model;
+    }
+    return Map.unmodifiable(result);
+  }
 
   /// The model a new agent starts on: Settings → Models' pick, else the
   /// one last picked; null for its kernel's own.
@@ -1506,6 +1716,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       ModelProviders.current.defaultModel ??
       _settings[KernelChoiceKind.model.name];
   final Map<String, String> _settings = {};
+
+  /// The model last picked on each SSH host, by host key: kept apart from
+  /// local [_settings] so local and remote hosts keep independent defaults.
+  final Map<String, String> _hostModels = {};
 
   /// Language servers the Fast Ide is not to recommend installing again.
   Set<String> get ignoredServerRecommendations =>
@@ -1724,6 +1938,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   bool isHidden(Project project) =>
       _hiddenProjects.containsKey(project.path) ||
+      _hiding.contains(project.path) ||
       isAppFolder(project.path) ||
       _isUnopenedTemp(project.path);
 
@@ -1782,15 +1997,50 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  String? _appFolderRoot;
+  String? _appFolderRootTrimmed;
+
   /// The folder the app keeps its own things in (the bots'), whose every
   /// folder is its own: never listed, even one whose bot is gone.
-  String? appFolderRoot;
+  String? get appFolderRoot => _appFolderRoot;
+  set appFolderRoot(String? value) {
+    _appFolderRoot = value;
+    if (value == null || value.isEmpty) {
+      _appFolderRootTrimmed = null;
+      return;
+    }
+    var trimmed = value;
+    while (trimmed.length > 1 &&
+        (trimmed.endsWith('/') || trimmed.endsWith('\\'))) {
+      trimmed = trimmed.substring(0, trimmed.length - 1);
+    }
+    _appFolderRootTrimmed = trimmed;
+  }
 
   /// Whether [path] is a folder the app keeps for itself: never listed.
   bool isAppFolder(String path) {
     if (agentSetup?.call(path) != null) return true;
-    final root = appFolderRoot;
-    return root != null && (path == root || p.isWithin(root, path));
+    final root = _appFolderRoot;
+    if (root == null) return false;
+    if (path == root) return true;
+    final trimmed = _appFolderRootTrimmed;
+    // Fast path for normalized POSIX absolute paths: avoids `p.isWithin`,
+    // which invokes `Directory.current` (`getcwd` syscall) on every check.
+    if (trimmed != null &&
+        trimmed.length > 1 &&
+        p.style == p.Style.posix &&
+        trimmed.startsWith('/') &&
+        path.startsWith('/') &&
+        !trimmed.contains('..') &&
+        !trimmed.contains('//') &&
+        !path.contains('..') &&
+        !path.contains('//')) {
+      if (path == trimmed) return true;
+      return path.length > trimmed.length &&
+          path.startsWith(trimmed) &&
+          path.codeUnitAt(trimmed.length) == 0x2F;
+    }
+    return p.isWithin(root, path);
   }
 
   /// [settings] with those of the app's folder [cwd] over them.
@@ -1816,6 +2066,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// sidebar, if they were not asked for (see [_unlisted]).
   void _listUnlisted(String path) {
     if (_unlisted.remove(path)) unawaited(_listKept(_project(path)));
+  }
+
+  /// Lists deferred remote projects whose host is now shown in the sidebar.
+  void _listShownRemoteProjects() {
+    if (_unlisted.isEmpty) return;
+    final due = <String>[];
+    for (final path in _unlisted) {
+      final project = _project(path);
+      if (isHidden(project)) continue;
+      if (listsHost(project.host)) due.add(path);
+    }
+    for (final path in due) {
+      _unlisted.remove(path);
+      unawaited(_listKept(_project(path)));
+    }
   }
 
   /// The order the user dragged projects in, by path.
@@ -1942,6 +2207,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final hidden = {
       for (final project in _projects)
         if (project.host == host) project.path: ?_hiddenProjects[project.path],
+      for (final path in [..._folders, ..._recentFolders])
+        if (RemoteLocation.hostOf(path) == host) path: ?_hiddenProjects[path],
     };
     if (hidden.isNotEmpty) {
       // Taken off with the host: at the time it went, the last.
@@ -1969,6 +2236,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         _hiddenProjects.putIfAbsent(project.path, () => now);
       }
     }
+    for (final path in [..._folders, ..._recentFolders]) {
+      if (RemoteLocation.hostOf(path) == host) {
+        _hiddenProjects.putIfAbsent(path, () => now);
+      }
+    }
     if (_sidebarHost == host) _sidebarHost = null;
     _save();
     notifyListeners();
@@ -1988,6 +2260,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _sidebarAll = false;
     _save();
     notifyListeners();
+    _listShownRemoteProjects();
   }
 
   /// Whether the sidebar lists the projects and agents of this machine and
@@ -2011,6 +2284,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _sidebarAll = all;
     _save();
     notifyListeners();
+    if (all) _listShownRemoteProjects();
   }
 
   /// Whether the sidebar lists what is on [host] (this machine for null).
@@ -2087,6 +2361,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (listsHost(host) || isHidden(thread.project)) return;
     _sidebarHost = host;
     _save();
+    _listShownRemoteProjects();
   }
 
   /// Moves [project] in [sidebarProjects] to just before [before], or
@@ -2157,6 +2432,77 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _asides.removeWhere((id, _) => !ids.contains(id));
     _save();
     notifyListeners();
+  }
+
+  // --- Deleting a moment later ----------------------------------------------
+
+  /// How long a deletion waits to be done ([deleteLater],
+  /// [hideProjectLater], [deleteWorkspaceLater]), shown done meanwhile: as
+  /// long as it can be called off.
+  static const deleteDelay = Duration(seconds: 5);
+
+  /// What waits to be done ([_later]).
+  final Set<Timer> _waiting = {};
+
+  /// Does [act] once [deleteDelay] is over. What calls it off is given
+  /// back, [calledOff] then putting things as they were.
+  VoidCallback _later(VoidCallback act, VoidCallback calledOff) {
+    late final Timer timer;
+    timer = Timer(deleteDelay, () {
+      _waiting.remove(timer);
+      act();
+    });
+    _waiting.add(timer);
+    return () {
+      if (!_waiting.remove(timer) || _disposed) return;
+      timer.cancel();
+      calledOff();
+      notifyListeners();
+    };
+  }
+
+  /// The agents to be deleted once [deleteDelay] is over ([deleteLater]).
+  final Set<AgentThread> _deleting = {};
+
+  /// Deletes [threads] (their asides with them) as [deleteAll] does, once
+  /// [deleteDelay] is over; what calls it off is given back. Meanwhile
+  /// nothing of them changes (nor if the app quits first), but they are
+  /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
+  VoidCallback deleteLater(Iterable<AgentThread> threads) {
+    final selected = {...threads, for (final t in threads) ...asidesOf(t)}
+      ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
+    if (selected.isEmpty) return () {};
+    _deleting.addAll(selected);
+    _leaveMany(selected);
+    notifyListeners();
+    return _later(() {
+      _deleting.removeAll(selected);
+      deleteAll(selected.where(_threads.contains));
+    }, () => _deleting.removeAll(selected));
+  }
+
+  /// The projects to be taken off the sidebar once [deleteDelay] is over,
+  /// by path ([hideProjectLater], [deleteWorkspaceLater]): hidden
+  /// meanwhile, nothing kept of it.
+  final Set<String> _hiding = {};
+
+  /// [hideProject] once [deleteDelay] is over; what calls it off is given
+  /// back.
+  VoidCallback hideProjectLater(Project project) =>
+      _hideLater(project.path, () => hideProject(project));
+
+  /// [deleteWorkspace] once [deleteDelay] is over; what calls it off is
+  /// given back.
+  VoidCallback deleteWorkspaceLater(ProjectWorkspace workspace) =>
+      _hideLater(workspace.path, () => deleteWorkspace(workspace));
+
+  VoidCallback _hideLater(String path, VoidCallback act) {
+    if (!_hiding.add(path)) return () {};
+    notifyListeners();
+    return _later(() {
+      _hiding.remove(path);
+      act();
+    }, () => _hiding.remove(path));
   }
 
   /// Archives [project]'s agents (not a new one nothing was sent to): the
@@ -2751,8 +3097,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// takes them once it is, until then the catalog lists the old title.
   final Map<String, String> _names = {};
 
-  /// Folders opened where no kernel keeps a session yet; those in the
-  /// system's temporary folder opened here, sessions kept there or not.
+  /// Folders opened where no kernel keeps a session yet, or where it kept
+  /// none since the last one was deleted; those in the system's temporary
+  /// folder opened here, sessions kept there or not.
   final List<String> _folders = [];
 
   /// Forgets what was kept for sessions and folders the catalogs no longer
@@ -3029,10 +3376,20 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _autoDetectColorScheme = false;
 
   @override
+  String? get preferredLightColorTheme => _preferredLightColorTheme;
+  String? _preferredLightColorTheme;
+
+  @override
+  String? get preferredDarkColorTheme => _preferredDarkColorTheme;
+  String? _preferredDarkColorTheme;
+
+  @override
   Future<void> storeColorTheme({
     required String setting,
     String? data,
     bool autoDetectColorScheme = false,
+    String? preferredLightColorTheme,
+    String? preferredDarkColorTheme,
     bool cacheOnly = false,
   }) async {
     if (cacheOnly) {
@@ -3048,15 +3405,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       }
       return;
     }
+    final nextLight = preferredLightColorTheme ?? _preferredLightColorTheme;
+    final nextDark = preferredDarkColorTheme ?? _preferredDarkColorTheme;
     final old = (
       _colorTheme,
       _colorThemeData,
       _autoDetectColorScheme,
+      _preferredLightColorTheme,
+      _preferredDarkColorTheme,
       _colorThemeStored,
     );
     _colorTheme = setting;
     _colorThemeData = data;
     _autoDetectColorScheme = autoDetectColorScheme;
+    _preferredLightColorTheme = nextLight;
+    _preferredDarkColorTheme = nextDark;
     _colorThemeStored = true;
     try {
       // Not before what was kept is read: that would be written over.
@@ -3065,11 +3428,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } catch (_) {
       if (_colorTheme == setting &&
           _colorThemeData == data &&
-          _autoDetectColorScheme == autoDetectColorScheme) {
+          _autoDetectColorScheme == autoDetectColorScheme &&
+          _preferredLightColorTheme == nextLight &&
+          _preferredDarkColorTheme == nextDark) {
         _colorTheme = old.$1;
         _colorThemeData = old.$2;
         _autoDetectColorScheme = old.$3;
-        _colorThemeStored = old.$4;
+        _preferredLightColorTheme = old.$4;
+        _preferredDarkColorTheme = old.$5;
+        _colorThemeStored = old.$6;
       }
       rethrow;
     }
@@ -3185,6 +3552,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _layout = WorkspaceLayout.ide;
     }
     _settings.addAll(strings(kept['settings']));
+    _hostModels.addAll(strings(kept['hostModels']));
     // A provider's model's context (by its number of tokens) was kept as
     // shown, picked or not, before #914: let go once, for each to follow
     // its upstream until one is picked.
@@ -3194,6 +3562,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             key.startsWith(modelSettingKey(KernelChoiceKind.context, '')) &&
             int.tryParse(value) != null,
       );
+    }
+    _welcomed = kept['welcomed'] == true;
+    if (kept['welcomeDemo']
+        case {'folder': final String folder, 'at': final String at}
+        when DateTime.tryParse(at) != null) {
+      _welcomeDemo = (folder: folder, at: DateTime.parse(at));
     }
     if (kept['ignoredRecommendations'] case final List<Object?> ignored) {
       _ignoredRecommendations.addAll(ignored.whereType<String>());
@@ -3354,6 +3728,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (kept['colorThemeData'] case final String data) {
         _colorThemeData = data;
       }
+      if (kept['preferredLightColorTheme'] case final String light) {
+        _preferredLightColorTheme = light;
+      }
+      if (kept['preferredDarkColorTheme'] case final String dark) {
+        _preferredDarkColorTheme = dark;
+      }
     }
   }
 
@@ -3370,9 +3750,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'layout': _layout.name,
       if (_paneTabs) 'paneTabs': true,
       'settings': _settings,
+      if (_hostModels.isNotEmpty) 'hostModels': _hostModels,
       'contextPicks': 1,
       'agents': _agentSettings,
       'ignoredRecommendations': [..._ignoredRecommendations],
+      if (_welcomed) 'welcomed': true,
+      if (_welcomeDemo case (:final folder, :final at))
+        'welcomeDemo': {'folder': folder, 'at': at.toIso8601String()},
       'sidebar': {
         'grouping': ?_sidebarGrouping,
         'projectSort': ?_projectSort?.name,
@@ -3440,6 +3824,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'colorTheme': ?_colorTheme,
       'colorThemeData': ?_colorThemeData,
       if (_autoDetectColorScheme) 'autoDetectColorScheme': true,
+      'preferredLightColorTheme': ?_preferredLightColorTheme,
+      'preferredDarkColorTheme': ?_preferredDarkColorTheme,
     });
   }
 
@@ -3522,6 +3908,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     void listener() => _sync(thread);
     _listeners[thread] = listener;
     thread.session.addListener(listener);
+    _snapshots[thread] = thread._snapshot;
   }
 
   /// Keeps the sidebar current as the agent works: names a new agent after
@@ -3537,8 +3924,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       thread._quietSince ??= DateTime.now();
     }
-    // Renamed in Claude Code (/rename): named so here too.
-    if (session.takeRenamed() case final title?) rename(thread, title);
+    // Renamed in Claude Code (/rename): named so here too. A backend's own
+    // automatic title (e.g. Antigravity) yields to the auxiliary titler.
+    if (session.takeRenamed() case (:final title, :final automatic)?) {
+      if (automatic) {
+        _noteAutomaticTitle(thread, title);
+      } else {
+        rename(thread, title);
+      }
+    }
     // An agent of the app's own (a bot's) is named by it, not by what it
     // was first told, nor by a model.
     if (isAppFolder(thread.project.path)) {
@@ -3574,6 +3968,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       thread._needsInputSince = null;
     }
+    if (thread.shownStatus == ThreadStatus.running) {
+      thread._runningSince ??= DateTime.now();
+    } else {
+      thread._runningSince = null;
+    }
     // Pinned or archived before its first message gave it an id.
     if (thread.pinned || thread.archived) _keepMarks(thread);
     // Attached under a parent before its first message gave it an id.
@@ -3602,7 +4001,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         before.permission,
         snapshot.permission,
       );
-      remember(KernelChoiceKind.model, before.model, snapshot.model);
+      if (RemoteLocation.hostOf(thread.project.path) case final host?) {
+        final now = snapshot.model;
+        if (now != null && before.model != null && now != before.model) {
+          _hostModels[host] = now;
+          changed = true;
+        }
+      } else {
+        remember(KernelChoiceKind.model, before.model, snapshot.model);
+      }
       remember(KernelChoiceKind.effort, before.effort, snapshot.effort);
       remember(KernelChoiceKind.context, before.context, snapshot.context);
       // And each model's own, for it to go back to (see modelSettingKey):
@@ -3612,7 +4019,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (snapshot.model case final model?) {
         for (final (kind, value) in [
           (KernelChoiceKind.effort, snapshot.effort),
-          if (before.model == model)
+          if (before.model == model &&
+              before.context != null &&
+              snapshot.context != before.context)
             (KernelChoiceKind.context, snapshot.context),
         ]) {
           final key = modelSettingKey(kind, model);
@@ -4134,7 +4543,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         } ??
         preferredKernel;
     final settings = _setUp(project.path, {
-      ..._preferredSettings,
+      ..._preferredSettingsFor(project.path),
       KernelChoiceKind.mode.name: ?ChatDefaults.modes(userSettings)[kernel.id],
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
@@ -4229,7 +4638,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           cwd: record.cwd,
           resume: record,
           settings: _setUp(record.cwd, {
-            ..._preferredSettings,
+            ..._preferredSettingsFor(record.cwd),
             ...?_agentSettings[record.id],
           }),
           workspace: () => _kernelWorkspace(record.cwd),
@@ -4609,12 +5018,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   ) {
     final session = thread.session;
     if (agentImageTitle(text, images, l10n()) case final title?) {
-      thread._title = title;
+      thread
+        .._titledByApp = true
+        .._fallbackTitle = null
+        .._title = title;
       session.rename(title);
       return;
     }
-    if (titler == null || !session.canRename) return;
+    if (titler == null || !session.canRename) {
+      _applyFallbackTitle(thread);
+      return;
+    }
     final model = session.selected(KernelChoiceKind.model);
+    thread._titling = true;
     unawaited(
       _idOf(thread)
           .then(
@@ -4625,12 +5041,60 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               session: id,
             ),
           )
-          .then((title) {
-            if (title == null || thread._named) return;
-            if (_disposed || !_threads.contains(thread)) return;
-            _retitle(thread, title);
-          }),
+          .then(
+            (title) {
+              thread._titling = false;
+              if (thread._named || _disposed || !_threads.contains(thread)) {
+                thread._fallbackTitle = null;
+                return;
+              }
+              if (title != null) {
+                thread
+                  .._titledByApp = true
+                  .._fallbackTitle = null;
+                _retitle(thread, title);
+              } else {
+                _applyFallbackTitle(thread);
+              }
+            },
+            onError: (_, _) {
+              thread._titling = false;
+              if (thread._named || _disposed || !_threads.contains(thread)) {
+                thread._fallbackTitle = null;
+                return;
+              }
+              _applyFallbackTitle(thread);
+            },
+          ),
     );
+  }
+
+  /// Notes a backend's automatic title (e.g. Antigravity's): held as a
+  /// fallback while the auxiliary [titler] is running (or about to), dropped
+  /// once the user or the app has already titled [thread], and applied
+  /// otherwise.
+  void _noteAutomaticTitle(AgentThread thread, String title) {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty || thread._named || thread._titledByApp) return;
+    if (isAppFolder(thread.project.path)) return;
+    if (thread._titling ||
+        (thread._wantsTitle && titler != null && thread.session.canRename)) {
+      thread._fallbackTitle = trimmed;
+      return;
+    }
+    thread._title = trimmed;
+  }
+
+  /// Applies any backend automatic title held while [titler] ran, when the
+  /// titler gave none.
+  void _applyFallbackTitle(AgentThread thread) {
+    final fallback = thread._fallbackTitle;
+    thread._fallbackTitle = null;
+    if (fallback == null || thread._named || thread._titledByApp) return;
+    if (isAppFolder(thread.project.path)) return;
+    thread._title = fallback;
+    _snapshots[thread] = thread._snapshot;
+    notifyListeners();
   }
 
   /// [thread]'s id, once its agent has told it (a new one's, as it
@@ -4659,7 +5123,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (trimmed.isEmpty || trimmed == thread._title) return;
     thread
       .._named = true
-      .._wantsTitle = false;
+      .._wantsTitle = false
+      .._fallbackTitle = null;
     // Kept here too: its CLI takes the name only once running.
     if (thread._id case final id?) {
       _names[id] = trimmed;
@@ -4761,6 +5226,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!_threads.contains(thread)) return false;
     final id =
         thread.record?.id ?? (thread.isOpen ? thread.session.sessionId : null);
+    if (id == WelcomeDemo.sessionId && _welcomeDemo != null) {
+      _welcomeDemo = null;
+      if (save) _save();
+    }
     if (id != null) {
       _removed.add((thread.kernel.id, thread.project.host, id));
       _forgetDraft(id);
@@ -4769,13 +5238,25 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final named = _names.remove(id) != null;
       if (save && (named || kept.contains(true))) _save();
     }
-    final catalog = thread.kernel.catalog;
+    // The demo's file is the app's, not one the kernel keeps.
+    final catalog = id == WelcomeDemo.sessionId ? null : thread.kernel.catalog;
     final listener = _listeners.remove(thread);
     if (listener != null) thread.session.removeListener(listener);
     _snapshots.remove(thread);
     _turnsRun.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
     _threads.remove(thread);
+    // Its project's last agent gone, the project stays listed: no catalog
+    // lists a folder with no sessions (see [_folders]). A remote one is
+    // there already: it is listed only for being opened.
+    final project = thread.project;
+    if (_projects.contains(project) &&
+        !_threads.any((t) => t.project == project && t.id != null) &&
+        !isHidden(project) &&
+        !_folders.contains(project.path)) {
+      _folders.add(project.path);
+      if (save) _save();
+    }
     if (leave) _leave(thread);
     // Left: an aside no more (see [deleteAll] for those yet to leave).
     _pendingAsides.remove(thread);
@@ -4791,18 +5272,38 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       stopped = thread.session.stopped;
     }
     if ((catalog, id) case (final catalog?, final id?)) {
-      final cwd = thread.record?.cwd ?? thread.project.path;
-      unawaited(
-        stopped
-            .then(
-              (_) => catalog is AcpCatalog
-                  ? catalog.delete(id, cwd: cwd)
-                  : catalog.delete(id),
-            )
-            .catchError((_) {}),
-      );
+      final cwd = thread.record?.cwd ?? project.path;
+      late final Future<void> pending;
+      pending = stopped
+          .then(
+            (_) => switch (catalog) {
+              final DeletesSessionIn scoped => scoped.deleteIn(id, cwd),
+              _ => catalog.delete(id),
+            },
+          )
+          .catchError((Object error) {
+            debugPrint('Session $id not deleted: $error');
+          })
+          .whenComplete(() => _pendingDeletes.remove(pending));
+      _pendingDeletes.add(pending);
+      unawaited(pending);
     }
     return true;
+  }
+
+  final Set<Future<void>> _pendingDeletes = {};
+
+  /// Waits for in-flight session deletions to finish (e.g. remote SSH RPCs)
+  /// before quitting closes SSH connections.
+  Future<void> finishPendingDeletes({
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    if (_pendingDeletes.isEmpty) return;
+    try {
+      await Future.wait([..._pendingDeletes]).timeout(timeout);
+    } on TimeoutException {
+      // Do not stall quit if a remote host is unreachable.
+    }
   }
 
   void _leaveMany(Set<AgentThread> gone) {
@@ -4825,6 +5326,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final candidates = [
         for (final thread in _threads)
           if (!thread.archived &&
+              !_deleting.contains(thread) &&
               _projects.contains(thread.project) &&
               !isAppFolder(thread.project.path))
             thread,
@@ -4866,6 +5368,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       for (final thread in _threads)
         if (!thread.archived &&
             !identical(thread, gone) &&
+            !_deleting.contains(thread) &&
             _projects.contains(thread.project) &&
             !isAppFolder(thread.project.path))
           thread,
@@ -4884,6 +5387,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    // Not done, then: nothing of them changed (see [_later]).
+    for (final timer in _waiting) {
+      timer.cancel();
+    }
     if (resumes.resume == _resumeAfterReset) resumes.resume = null;
     icons.removeListener(notifyListeners);
     for (final MapEntry(key: path, value: listener) in _unreached.entries) {

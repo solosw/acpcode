@@ -46,7 +46,10 @@
 - **目标。** 输入 `/goal` 和你希望完成的任务，Claude 会持续工作直到达成目标，输入框上方会显示目标及进度。
 - **富文本输入。** 从编辑器复制的代码会以文件和行号引用的形式加入输入；粘贴的图片和拖入的文件可以放在句子中指定的位置。
 - **快速 IDE。** 内置编辑器、终端，以及带提交图的源代码管理。Claude Code 可以起草提交信息，并支持快捷键映射和语言服务器。
-- **统一主题。** 编辑器、对话和侧边栏采用一致的主题样式。
+- **统一主题。** 编辑器、对话和侧边栏采用一致的主题样式，支持主题颜色自定义，以及为自动切换分别选择浅色和深色主题。
+- **Antigravity ACP。** 在模型设置中安装 Antigravity CLI 并登录，即可为本机或 SSH 对话选择其模型；BaoCode 通过 ACP 直接与该 CLI 通信。
+- **实时进度与审查。** 输入框上方显示智能体任务进度，切换对话时保留面板展开状态，并可设置始终接受文件变更。
+- **文件格式与日志。** 支持文本编码检测和切换、TOML 编辑及只读日志实时追踪；在 SSH 窗口拖入本地文件时打开本地标签页。
 - **技能、MCP 服务器及更多扩展。** 在同一处管理插件、MCP 服务器、技能、子智能体、规则、命令和 hooks，可供个人使用或限定于某个项目。
 - **多种模型。** 可以添加兼容 Anthropic API、OpenAI Chat Completions 或 OpenAI Responses 的供应商，本地代理负责与 Claude Code 之间的协议转换。密钥保存在系统密钥环中。
 - **通过 SSH 使用远程项目。** 窗口留在本机，文件、Git、搜索、终端、语言服务器和 Claude Code 则运行在远程主机上（Linux，x64 或 arm64）。
@@ -113,4 +116,4 @@ dart run tool/build_remote_server.dart    # 用于 Linux x64 和 arm64 的 SSH �
 
 BaoCode 使用 [GNU General Public License v3.0](LICENSE)（GPL-3.0-only）许可证。[packages/](packages) 中的编辑器和终端相关包（bao_editor、bao_xterm、bao_pty）使用 MIT 许可证。第三方组件保留其自身许可证，具体文件位于对应源码旁。
 
-BaoCode 是独立项目，与 Anthropic 无隶属关系，也未获得其背书。
+BaoCode 是独立项目，与 Anthropic 或 Google 无隶属关系，也未获得其背书。

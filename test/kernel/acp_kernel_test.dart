@@ -454,11 +454,14 @@ void main() {
         expect(task.kind, KernelTaskKind.command);
         expect(task.toolUseId, task.id);
         expect(task.background, isTrue);
-        expect(task.canStop, isFalse);
-        expect(task.copyWith(status: CommandStatus.succeeded).canStop, isFalse);
+        expect(task.stoppable, isFalse);
+        expect(
+          task.copyWith(status: CommandStatus.succeeded).stoppable,
+          isFalse,
+        );
       }
       expect(kernel, isA<RunsBackgroundTasks>());
-      expect(initial.every((task) => !task.canStop), isTrue);
+      expect(initial.every((task) => !task.stoppable), isTrue);
 
       transport.notify({
         'sessionUpdate': 'tool_call_update',
