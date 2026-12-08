@@ -29,6 +29,28 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.1.3">
+    <h2 class="plain"><a href="#v2.1.3">2.1.3</a></h2>
+    <p>New</p>
+    <ul>
+    <li>Merge upstream main with SSH execution for Antigravity CLI and improvements to quota reporting and account switching.</li>
+    <li>Add a docked todo panel, task progress, and an option to always accept file changes.</li>
+    <li>Expand editor encoding support and encoding switching, add TOML and read-only log tailing, and support local file tabs in SSH projects.</li>
+    <li>Enhance custom and automatic light/dark themes, remote screen resolution switching, and headless virtual displays on Windows.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Preserve this fork's custom ACP agents, local model gateway, Gitea integration, document previews, and GitHub-only standard-edition release channel.</li>
+    <li>Improve file browsing, terminals, session history, and remote connections.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Connect ACP todo updates to the new dock, restore tool-detail expansion, and remove duplicate Swarm event definitions after the merge.</li>
+    <li>Preserve live output token estimate flags across remote transport.</li>
+    <li>Fix malformed UTF-16 surrogate handling and strict decoding while preserving file BOMs, byte order, and explicit newline choices.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.1.2">
     <h2 class="plain"><a href="#v2.1.2">2.1.2</a></h2>
     <p>New</p>
@@ -52,6 +74,51 @@
     <ul>
     <li>The local model gateway now forwards image generation, image editing, embeddings, and custom API requests to the selected upstream. It preserves request bodies and streams responses.</li>
     <li>Use the X-BaoCode-Model header to select an upstream for multipart uploads and requests without a model in the body.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.13">
+    <h2 class="plain"><a href="#v2.0.13">2.0.13</a></h2>
+    <p>This release introduces a docked live plan bar above the composer, unified dock panel geometry with per-conversation fold memory, always-accept file changes, SSH CLI project reopening, and a round of Windows, editor, Git, and chat reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>Live plan &amp; todo cards: docks the agent's live plan over the composer as a compact progress bar with a spinning ring, step completion animations, and distinct skipped/failed states; renders the latest todo in the chat stream as an expanded card and earlier ones as compact milestones.</li>
+    <li>Composer dock &amp; session memory: unifies status bars (32px capsules) and interactive panels (44px rounded cards) above the composer, and preserves each conversation's panel expand/collapse state and interaction drafts in memory when switching chats.</li>
+    <li>File changes &amp; CLI: adds a right-click menu and an always-accept setting for file changes, and supports reopening saved SSH projects from the CLI.</li>
+    <li>Antigravity SSH: shows a masked account-switch divider with logo on SSH account switches and syncs ~/.gemini OAuth file tokens for SSH sessions.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Chat &amp; Upstreams: restyles the kernel switch notice as a compact monochrome inline pill, folds background task continuation turns into a single reply, and lists SubAPIs among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Windows &amp; Editor: clears stale Win32 modifier state and IME composing glitches, snaps editor and chat line heights and scroll offsets to device pixels, preserves explicit line-ending changes when saving files, and normalizes line endings in LSP text edits.</li>
+    <li>Chat, Sidebar &amp; Stability: fixes duplicate usage row keys that could grey out the window on theme switch, keeps projects in the sidebar after deleting their last conversation, copies raw inner markdown from quote blocks, allows inline markdown images from OS temp directories, preserves [1m] Claude Code models and context, and prevents a spin loop when loading earlier BaoLink messages.</li>
+    <li>Git &amp; Remote SSH: disables Git auto-fetch by default to avoid unexpected auth prompts, skips non-repository workspace folders when picking a Git repo, and scopes Claude SSH login hints while triggering remote Antigravity sign-in appropriately.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.12">
+    <h2 class="plain"><a href="#v2.0.12">2.0.12</a></h2>
+    <p>This release adds VS Code-compatible multi-encoding file support, local file drop tabs in SSH windows, per-host core selection for <code>~/.ssh/config</code> hosts, Antigravity <code>/usage</code> model quota display, configurable chat send shortcuts, and a suite of SSH, Antigravity, Windows, and proxy reliability fixes.</p>
+    <p>New</p>
+    <ul>
+    <li>IDE &amp; Files: adds VS Code-compatible multi-encoding file support (detect, reopen, and save with different encodings), and opens dropped local files as local tabs inside SSH windows.</li>
+    <li>Remote SSH: lets you pick the Claude core (Automatic, Built-in, or Claude Code CLI) per host for entries from <code>~/.ssh/config</code> in Settings -&gt; SSH Servers.</li>
+    <li>Antigravity ACP: displays <code>/usage</code> model quota in the context panel and settings, persists the account/model cache across restarts, and adds manual refresh.</li>
+    <li>Chat &amp; Sidebar: adds a send shortcut setting (supporting Cmd+Enter on macOS) and ranks the sidebar attention popover across running, pinned, and recent chats.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Prompt enhancement: keeps enhanced prompts concise, removes length rejections, and clarifies message language handling.</li>
+    <li>Antigravity &amp; Upstreams: prefers auxiliary model titles over Antigravity automatic titles, and lists NovAPI among featured upstreams.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Remote SSH: defers connecting unselected SSH hosts at startup, fixes auth ordering, startup 2FA races, redial password caching, doomed OTP redials, and SOCKS5 socket errors, isolates SSH Claude Code model selection and CLI discovery, and restores the Windows SSH PowerShell probe.</li>
+    <li>Antigravity &amp; Windows: stops Windows console flashes by disabling <code>agy</code> auto-update checks, strips leading slashes from Windows drive paths in ACP and plan opens, resolves isolated <code>gemini-dir</code> tokens for models and <code>/usage</code> on headless Linux, and locates the Windows browser bridge port file via <code>LocalAppData</code> instead of <code>TEMP</code>.</li>
+    <li>Chat &amp; Proxy: isolates streamed block IDs and assigns unique reply IDs when upstreams repeat message IDs, and restores copy/fork buttons and turn stats on unprompted follow-up replies.</li>
     </ul>
   </section>
 
