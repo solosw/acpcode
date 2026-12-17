@@ -82,6 +82,13 @@ void main() {
             entry.label,
         ];
 
+        Finder hostRow(String label) => find.byWidgetPredicate(
+          (widget) =>
+              widget is Semantics &&
+              widget.properties.button == true &&
+              widget.properties.label == label,
+        );
+
         Future<void> showPicker(
           WidgetTester tester,
           RemoteHostPickRequest request,
@@ -129,12 +136,7 @@ void main() {
           await showPicker(tester, shown);
           await tester.enterText(find.byType(IdeInputBox), 'saved');
           await tester.pump();
-          expect(
-            find.byWidgetPredicate(
-              (widget) => widget is Text && widget.data == 'saved',
-            ),
-            findsOneWidget,
-          );
+          expect(hostRow('saved'), findsOneWidget);
           expect(
             find.text(englishLocalizations.remoteConnectTo('saved')),
             findsNothing,
@@ -157,7 +159,7 @@ void main() {
           await tester.enterText(find.byType(IdeInputBox), 'me@box:2222');
           await tester.pump();
           expect(
-            find.text(englishLocalizations.remoteConnectTo('me@box:2222')),
+            hostRow(englishLocalizations.remoteConnectTo('me@box:2222')),
             findsOneWidget,
           );
         });
@@ -189,7 +191,7 @@ void main() {
             );
             await tester.enterText(find.byType(IdeInputBox), 'me@box:2222');
             await tester.pump();
-            final direct = find.text(
+            final direct = hostRow(
               englishLocalizations.remoteConnectTo('me@box:2222'),
             );
             expect(direct, findsOneWidget);

@@ -493,7 +493,7 @@ void main() {
           expect(decoded.clientAgent, 'OpenCode');
           expect(decoded.brief.source, 'gateway');
           expect(decoded.labeled(sessionTitle: 'ACP').clientAgent, 'OpenCode');
-          expect(decoded.withQuota({}).source, 'gateway');
+          expect(decoded.withQuota({}, {}).source, 'gateway');
           final trace = await ledger.traceOf(call);
           expect(trace, isNotNull);
           final traced = jsonEncode(trace!.toJson());

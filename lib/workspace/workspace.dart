@@ -3552,6 +3552,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       _layout = WorkspaceLayout.ide;
     }
     _settings.addAll(strings(kept['settings']));
+    // Plan mode is scoped to a single session; ignore any stale global `plan`
+    // default so new conversations never start trapped in Plan mode.
+    if (_settings[KernelChoiceKind.mode.name] == 'plan') {
+      _settings.remove(KernelChoiceKind.mode.name);
+    }
     _hostModels.addAll(strings(kept['hostModels']));
     // A provider's model's context (by its number of tokens) was kept as
     // shown, picked or not, before #914: let go once, for each to follow
@@ -3995,7 +4000,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
 
-      remember(KernelChoiceKind.mode, before.mode, snapshot.mode);
+      if (snapshot.mode != 'plan') {
+        remember(KernelChoiceKind.mode, before.mode, snapshot.mode);
+      }
       remember(
         KernelChoiceKind.permission,
         before.permission,
@@ -4264,6 +4271,18 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   final List<AgentThread> _agentsForward = [];
   static const _agentsKept = 50;
 
+  bool _navigable(AgentThread thread) =>
+      !identical(thread, _selected) &&
+      !thread.archived &&
+      _threads.contains(thread) &&
+      _projects.contains(thread.project);
+
+  /// Whether [navigate] with `back: true` has an agent to go back to.
+  bool get canNavigateBack => _agentsBack.any(_navigable);
+
+  /// Whether [navigate] with `back: false` has an agent to go forward to.
+  bool get canNavigateForward => _agentsForward.any(_navigable);
+
   /// Selects the agent before, or (not [back]) the one gone back from; not
   /// those archived or deleted since. Whether there was one.
   bool navigate({required bool back}) {
@@ -4271,10 +4290,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final to = back ? _agentsForward : _agentsBack;
     while (from.isNotEmpty) {
       final thread = from.removeLast();
-      if (identical(thread, _selected) ||
-          thread.archived ||
-          !_threads.contains(thread) ||
-          !_projects.contains(thread.project)) {
+      if (!_navigable(thread)) {
         continue;
       }
       if (_selected case final here?) to.add(here);
