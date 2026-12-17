@@ -169,14 +169,19 @@ void main() {
   ) async {
     final store = _MemoryStore();
     final workspace = await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
+    await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('Skills')));
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
     expect(find.byType(ChatScreen), findsNothing);
     expect(_inView(find.text('pdf')), findsOneWidget);
     expect(_inView(find.text('Reads PDF files')), findsOneWidget);
     for (final chip in ['Plugins', 'MCPs', 'Skills', 'Subagents', 'Rules']) {
-      expect(_inView(find.text(chip)), findsOneWidget);
+      expect(
+        _inView(find.text(chip)),
+        chip == 'Plugins' ? findsWidgets : findsOneWidget,
+      );
     }
 
     // Searching debounces before filtering and keeps the ones that match.
@@ -200,7 +205,7 @@ void main() {
     await _pumpApp(tester, _MemoryStore());
     await tester.pumpAndSettle();
     expect(find.byType(SidePanelRail), findsOneWidget);
-    final customize = _inSidebar(find.text('Skills'));
+    final customize = _inSidebar(find.text('Plugins'));
     await tester.tap(customize);
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
@@ -227,7 +232,9 @@ void main() {
   ) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
+    await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('Skills')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('pdf')));
@@ -343,16 +350,19 @@ void main() {
       'not there yet is made when saved', (tester) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pumpAndSettle();
     expect(_inView(find.textContaining('claude mcp add')), findsWidgets);
 
-    await tester.tap(_inView(find.text('Plugins')));
+    await tester.tap(_inView(find.text('Plugins')).last);
     await tester.pumpAndSettle();
-    expect(_inView(find.textContaining('/plugin')), findsWidgets);
+    expect(
+      _inView(find.text('BaoCode Official Plugin Repository')),
+      findsOneWidget,
+    );
 
     await tester.tap(_inView(find.text('Hooks')));
     await tester.pumpAndSettle();
@@ -408,7 +418,7 @@ void main() {
             );
     };
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Plugins')));
     await tester.pumpAndSettle();
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pump();
@@ -492,6 +502,8 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('Skills')));
+    await tester.pumpAndSettle();
     Finder switchOf(String label) => find.byWidgetPredicate(
       (widget) => widget is IdeSwitch && widget.semanticLabel == label,
     );
@@ -534,9 +546,11 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('Skills')));
+    await tester.pumpAndSettle();
     // The same view as Customize beside the chat, its own title bar off.
     expect(find.byType(CustomizeView), findsOneWidget);
-    expect(find.text('Close Customize'), findsNothing);
+    expect(find.text('Close Plugins'), findsNothing);
     expect(find.text('pdf'), findsOneWidget);
 
     await tester.tap(find.text('pdf'));
@@ -586,6 +600,7 @@ void main() {
           home: Scaffold(
             body: CustomizeView(
               store: store,
+              kind: CustomizationKind.skills,
               projects: const [],
               onClose: () {},
             ),

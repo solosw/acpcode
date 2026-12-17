@@ -113,6 +113,7 @@ import 'platform/error_log.dart';
 import 'platform/event_log.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
+import 'plugins/plugin_runtime.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
 import 'remote/remote_acp_registry.dart';
@@ -256,10 +257,7 @@ Future<void> main(List<String> arguments) async {
   AcpAgents? acpAgents;
   if (files != null) {
     acpAgents = AcpAgents(files.settings);
-    KernelRegistry.use([
-      KernelRegistry.claudeCode,
-      for (final agent in acpAgents.agents) KernelRegistry.acp(agent),
-    ]);
+    KernelRegistry.setAcpAgents(acpAgents.agents);
   }
   void syncAcpAgents(String host, RemoteClient client) {
     final agents = acpAgents?.agents;
@@ -306,12 +304,9 @@ Future<void> main(List<String> arguments) async {
     // A new user: ~/BaoCode, and the demo conversation there.
     welcome: kIsWeb ? null : Welcome.io(),
   );
+  if (files != null) startPluginRuntime(settings: files.settings);
   acpAgents?.addListener(() {
-    KernelRegistry.use([
-      KernelRegistry.claudeCode,
-      for (final agent in acpAgents!.agents) KernelRegistry.acp(agent),
-    ]);
-    workspace.refreshKernels(KernelRegistry.all);
+    KernelRegistry.setAcpAgents(acpAgents!.agents);
     for (final host in SshHosts.instance.hosts) {
       if (host.client case final client?) syncAcpAgents(host.host, client);
     }
@@ -1096,6 +1091,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         ?ModelGateway.current?.close(),
+        stopPluginHost(),
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),

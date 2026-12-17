@@ -89,6 +89,7 @@ jobs:
           - { dir: packages/bao_iroh }
           - { dir: packages/bao_link }
           - { dir: packages/bao_markdown }
+          - { dir: packages/bao_plugin_host }
           - { dir: packages/bao_pty }
           - { dir: packages/bao_xterm }
     steps:
@@ -106,7 +107,14 @@ jobs:
       - if: steps.iroh.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
       - run: flutter pub get
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.dir == '.' || matrix.dir == 'packages/bao_plugin_host'
+        with:
+          bun-version: 1.3.14
+      - if: matrix.dir == 'packages/bao_plugin_host'
+        run: bun test ./plugins && (cd packages/bao_plugin_host && dart test)
       - name: flutter test
+        if: matrix.dir != 'packages/bao_plugin_host'
         working-directory: ${{ matrix.dir }}
         env:
           SHARD: ${{ matrix.shard }}

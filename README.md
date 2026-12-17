@@ -31,6 +31,14 @@ The comparison below describes this fork's additions relative to the upstream re
 
 Use this repository's Releases for this fork. The upstream website, screenshots, performance figures and other translated READMEs may describe the original distribution.
 
+## Adding agents
+
+Configure ACP executables in **Settings → Agents**. On desktop, **Plugins → Install Folder** also loads Bun plugins. Plugins run local code, so review the source before installing.
+
+1. Install Bun (tested with 1.3.14) on the app's PATH or set `BAOCODE_BUN` to its absolute path.
+2. Select a folder containing `plugin.json`. Try the [Demo Agent](packages/bao_plugin_host/examples/demo-kernel) or use the [TypeScript SDK](packages/bao_plugin_host/sdk/api.d.ts) to write your own. Match the kernel IDs in `contributes.kernels` to those registered with `ctx.kernels.provide`.
+3. Choose the agent before sending the first message in a new conversation. The bundled Codex, Antigravity and Claude Code plugins require their respective CLIs on the project's host. Native Claude Code retains its history. Configured ACP agents take precedence over plugins with the same ID.
+
 ## Why
 
 We use Claude Code every day. The terminal is a fine place to run it, but a poor place to read it: long diffs scroll out of view, earlier steps are hard to find again, and reviewing what changed means switching to another app. BaoCode is the window we wanted around it.

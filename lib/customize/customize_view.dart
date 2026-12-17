@@ -25,6 +25,10 @@ import '../ide/ide_modern_ui.dart' show IdeModernUI;
 import '../ide/markdown/markdown_preview.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_platform.dart';
+import '../plugins/plugin_catalog.dart';
+import '../plugins/plugin_panel_widgets.dart';
+import '../plugins/plugin_runtime.dart';
+import '../settings/pages/settings_widgets.dart' show SettingsColors;
 import '../remote/remote_location.dart';
 import '../sidebar/sidebar.dart' show SidebarIconButton;
 import '../sidebar/sidebar_menu.dart';
@@ -36,6 +40,7 @@ import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
 import '../workspace/title_bar_double_click.dart';
+import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import '../workspace/workspace_page_header.dart';
 import 'customization_store.dart';
@@ -44,7 +49,7 @@ import 'mcp_probe.dart';
 
 extension CustomizationKindLabels on CustomizationKind {
   String label(AppLocalizations l10n) => switch (this) {
-    CustomizationKind.plugins => l10n.customizeKindPlugins,
+    CustomizationKind.plugins => l10n.customizeTitle,
     CustomizationKind.mcps => l10n.customizeKindMcps,
     CustomizationKind.skills => l10n.customizeKindSkills,
     CustomizationKind.subagents => l10n.customizeKindSubagents,
@@ -88,7 +93,8 @@ class CustomizeView extends StatefulWidget {
     required this.projects,
     required this.onClose,
     this.project,
-    this.kind = CustomizationKind.skills,
+    this.plugins,
+    this.kind = CustomizationKind.plugins,
     this.leading,
     this.titleBarInset = 12,
     this.onOpenFile,
@@ -103,6 +109,7 @@ class CustomizeView extends StatefulWidget {
 
   /// The customizations of the machine shown: this one's, or [host]'s.
   final CustomizationStore store;
+  final PluginController? plugins;
 
   /// The remote host whose customizations these are, as the sidebar names
   /// it; null for this machine's.
@@ -142,6 +149,14 @@ class CustomizeView extends StatefulWidget {
   @visibleForTesting
   static McpProber? mcpProber = platformMcpProber;
 
+  /// Default runtime plugin controller override for widget tests.
+  @visibleForTesting
+  static PluginController? defaultPluginController;
+
+  /// Folder picker override for installing local plugin/skill folders in tests.
+  @visibleForTesting
+  static Future<String?> Function()? pickDirectory;
+
   @override
   State<CustomizeView> createState() => CustomizeViewState();
 }
@@ -156,6 +171,24 @@ class CustomizeViewState extends State<CustomizeView> {
   List<Customization>? _items;
   Object? _error;
   int _generation = 0;
+
+  List<Customization>? _unifiedSkills;
+  List<OfficialCatalogEntry> _catalogEntries = const [];
+  bool _catalogLoading = false;
+  Object? _catalogError;
+  final Set<String> _installingCatalogIds = {};
+  String? _loadedRegistryUrl;
+
+  /// The runtime plugin (`ManagedPlugin.id`) opened for config/manifest detail.
+  String? _openPluginId;
+  bool _openPluginManifestInitially = false;
+
+  PluginController get _pluginController =>
+      widget.plugins ??
+      CustomizeView.defaultPluginController ??
+      PluginRuntime.instance;
+
+  late PluginController _subscribedPlugins;
 
   /// The one currently shown in the detail pane.
   Customization? _open;
@@ -185,16 +218,55 @@ class CustomizeViewState extends State<CustomizeView> {
       },
     );
     ExtensionSwitches.changes?.addListener(_switchesChanged);
+    _subscribedPlugins = _pluginController;
+    _subscribedPlugins.changes.addListener(_onPluginsChanged);
+    _maybeRefreshPluginsOnInit();
     unawaited(_load());
+    if (_kind == CustomizationKind.plugins) {
+      unawaited(_loadOfficialCatalog());
+    }
+  }
+
+  void _maybeRefreshPluginsOnInit() {
+    final controller = _subscribedPlugins;
+    final explicit =
+        widget.plugins != null || CustomizeView.defaultPluginController != null;
+    if (explicit && controller.managedPlugins.isEmpty) {
+      unawaited(controller.refresh());
+      return;
+    }
+    if (identical(controller, PluginRuntime.instance) &&
+        PluginRuntime.instance.isStarted &&
+        controller.managedPlugins.isEmpty &&
+        !controller.isReloading) {
+      unawaited(controller.refresh());
+    }
+  }
+
+  void _onPluginsChanged() {
+    if (!mounted) return;
+    final nextUrl = _pluginController.registryUrl;
+    if (_kind == CustomizationKind.plugins && nextUrl != _loadedRegistryUrl) {
+      unawaited(_loadOfficialCatalog());
+    }
+    setState(() {});
   }
 
   @override
   void didUpdateWidget(CustomizeView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final nextPlugins = _pluginController;
+    if (!identical(_subscribedPlugins, nextPlugins)) {
+      _subscribedPlugins.changes.removeListener(_onPluginsChanged);
+      _subscribedPlugins = nextPlugins;
+      _subscribedPlugins.changes.addListener(_onPluginsChanged);
+    }
     if (!identical(oldWidget.store, widget.store)) {
       // Another machine's: from its own projects, the list again.
       _project = widget.project;
       _open = null;
+      _openPluginId = null;
+      _unifiedSkills = null;
       _items = null;
       _error = null;
       if (oldWidget.kind != widget.kind) _kind = widget.kind;
@@ -216,6 +288,7 @@ class CustomizeViewState extends State<CustomizeView> {
   @override
   void dispose() {
     ExtensionSwitches.changes?.removeListener(_switchesChanged);
+    _subscribedPlugins.changes.removeListener(_onPluginsChanged);
     _search.dispose();
     _query.dispose();
     _scroll.dispose();
@@ -234,9 +307,48 @@ class CustomizeViewState extends State<CustomizeView> {
     setState(() {
       _kind = kind;
       _open = null;
+      _openPluginId = null;
+      _items = null;
       _editorKey = GlobalKey();
     });
+    if (kind == CustomizationKind.plugins) unawaited(_loadOfficialCatalog());
     await _load();
+  }
+
+  Future<void> _loadOfficialCatalog({bool force = false}) async {
+    final url = _pluginController.registryUrl;
+    if (url == null || url.isEmpty) {
+      if (!mounted) return;
+      setState(() {
+        _loadedRegistryUrl = null;
+        _catalogEntries = const [];
+        _catalogError = null;
+        _catalogLoading = false;
+      });
+      return;
+    }
+    if (!force && url == _loadedRegistryUrl && !_catalogLoading) return;
+    setState(() {
+      _loadedRegistryUrl = url;
+      _catalogLoading = true;
+      _catalogError = null;
+    });
+    try {
+      final entries = await fetchOfficialCatalog(url);
+      if (!mounted || _pluginController.registryUrl != url) return;
+      setState(() {
+        _catalogEntries = entries;
+        _catalogLoading = false;
+        _catalogError = null;
+      });
+    } on Object catch (error) {
+      if (!mounted || _pluginController.registryUrl != url) return;
+      setState(() {
+        _catalogEntries = const [];
+        _catalogLoading = false;
+        _catalogError = error;
+      });
+    }
   }
 
   Future<bool> _confirmLeaveOpen() async {
@@ -290,9 +402,18 @@ class CustomizeViewState extends State<CustomizeView> {
     try {
       final items = await widget.store.list(_kind, project: _projectPath);
       if (!mounted || generation != _generation) return;
+      final skills = _kind == CustomizationKind.plugins
+          ? await widget.store.list(
+              CustomizationKind.skills,
+              project: _projectPath,
+            )
+          : null;
+      if (!mounted || generation != _generation) return;
       setState(() {
         _items = items;
         _error = null;
+        _unifiedSkills = skills;
+        if (_kind == CustomizationKind.plugins) return;
         if (_open case final current?) {
           final match = items
               .where((item) => _sameItem(item, current))
@@ -486,6 +607,178 @@ class CustomizeViewState extends State<CustomizeView> {
     }
   }
 
+  Future<void> _installLocalFolder() async {
+    final picker =
+        CustomizeView.pickDirectory ??
+        (WindowControls.canPickDirectory ? WindowControls.pickDirectory : null);
+    if (picker == null) return;
+    final folder = await picker();
+    if (folder == null || folder.trim().isEmpty || !mounted) return;
+    final l10n = context.l10n;
+    try {
+      setState(() {
+        _error = null;
+        _catalogError = null;
+      });
+      final kind = await classifyLocalPluginFolder(folder);
+      switch (kind) {
+        case LocalFolderInstallKind.runtimePlugin:
+          await _pluginController.installFromDirectory(folder);
+        case LocalFolderInstallKind.skillPlugin:
+          final skillFile = p.join(folder, 'SKILL.md');
+          final content = await widget.store.read(skillFile);
+          final skillId = p.basename(p.normalize(folder));
+          final config = await widget.store.config();
+          final dest = _paths.join(config, 'skills', skillId, 'SKILL.md');
+          await widget.store.write(dest, content);
+          await _load();
+        case LocalFolderInstallKind.invalid:
+          if (!mounted) return;
+          setState(() {
+            if (_kind == CustomizationKind.plugins) {
+              _catalogError = l10n.pluginsInstallInvalidFolder;
+            } else {
+              _error = l10n.pluginsInstallInvalidFolder;
+            }
+          });
+      }
+    } on Object catch (error) {
+      if (!mounted) return;
+      setState(() {
+        if (_kind == CustomizationKind.plugins) {
+          _catalogError = error;
+        } else {
+          _error = error;
+        }
+      });
+    }
+  }
+
+  Future<void> _configureRegistrySource() async {
+    final next = await showIdeModal<String>(
+      context,
+      builder: (context) =>
+          RegistrySourceDialog(initialUrl: _pluginController.registryUrl),
+    );
+    if (next == null || !mounted) return;
+    await _pluginController.setRegistryUrl(next.isEmpty ? null : next);
+    await _loadOfficialCatalog(force: true);
+  }
+
+  Future<void> _installOfficialEntry(OfficialCatalogEntry entry) async {
+    final source = _pluginController.registryUrl;
+    if (source == null || source.isEmpty) return;
+    setState(() {
+      _installingCatalogIds.add(entry.id);
+      _catalogError = null;
+    });
+    try {
+      final markdown = await installCatalogEntry(
+        registrySource: source,
+        entry: entry,
+        controller: _pluginController,
+      );
+      if (markdown != null) {
+        final config = await widget.store.config();
+        final dest = _paths.join(config, 'skills', entry.id, 'SKILL.md');
+        await widget.store.write(dest, markdown);
+        await _load();
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _catalogError = error);
+    } finally {
+      if (mounted) setState(() => _installingCatalogIds.remove(entry.id));
+    }
+  }
+
+  Future<void> _uninstallManagedPlugin(ManagedPlugin plugin) async {
+    if (!plugin.canUninstall) return;
+    final l10n = context.l10n;
+    final isOverride = plugin.origin == PluginOrigin.overridingBuiltin;
+    final choice = await showIdeDialog(
+      context,
+      message: l10n.pluginsUninstallTitle(plugin.name),
+      detail: isOverride
+          ? l10n.pluginsRestoreBuiltinMessage(plugin.rootDir)
+          : l10n.pluginsUninstallMessage(plugin.rootDir),
+      buttons: [
+        isOverride ? l10n.pluginsRestoreBuiltin : l10n.pluginsUninstall,
+      ],
+    );
+    if (choice != 0 || !mounted) return;
+    try {
+      await _pluginController.uninstallPlugin(plugin.id);
+      if (mounted && _openPluginId == plugin.id && !isOverride) {
+        setState(() => _openPluginId = null);
+      }
+    } on Object catch (error) {
+      if (mounted) setState(() => _error = error);
+    }
+  }
+
+  List<SidebarMenuItem> _pluginMenu(
+    ManagedPlugin plugin, {
+    bool opened = false,
+  }) {
+    final l10n = context.l10n;
+    final local = widget.store.isLocal;
+    return [
+      if (!opened) ...[
+        SidebarMenuItem(
+          l10n.pluginsConfigure,
+          icon: Icons.tune_rounded,
+          onSelected: () => setState(() {
+            _openPluginId = plugin.id;
+            _openPluginManifestInitially = false;
+          }),
+        ),
+        SidebarMenuItem(
+          '${l10n.pluginsViewManifest} (plugin.json)',
+          icon: Codicons.package,
+          onSelected: () => setState(() {
+            _openPluginId = plugin.id;
+            _openPluginManifestInitially = true;
+          }),
+        ),
+      ],
+      if (widget.onOpenFile case final open? when local)
+        SidebarMenuItem(
+          l10n.workspaceOpenIn(Editor.fastIde.localizedPlatformLabel(l10n)),
+          icon: Editor.fastIde.icon,
+          onSelected: () => open(plugin.manifestPath),
+        ),
+      if (local)
+        SidebarMenuItem(
+          l10n.revealInFileManager,
+          icon: Editor.folder.icon,
+          onSelected: () =>
+              unawaited(CustomizeView.launch(Editor.folder, plugin.rootDir)),
+        ),
+      SidebarMenuItem(
+        l10n.workspaceCopyPath,
+        icon: Icons.content_copy_rounded,
+        onSelected: () =>
+            unawaited(Clipboard.setData(ClipboardData(text: plugin.rootDir))),
+      ),
+      if (plugin.hasUserOverrides)
+        SidebarMenuItem(
+          l10n.pluginsResetDefaults,
+          icon: Icons.restart_alt_rounded,
+          onSelected: () =>
+              unawaited(_pluginController.resetPluginConfig(plugin.id)),
+        ),
+      if (plugin.canUninstall)
+        SidebarMenuItem(
+          plugin.origin == PluginOrigin.overridingBuiltin
+              ? l10n.pluginsRestoreBuiltin
+              : l10n.pluginsUninstall,
+          icon: Icons.delete_outline_rounded,
+          destructive: true,
+          onSelected: () => unawaited(_uninstallManagedPlugin(plugin)),
+        ),
+    ];
+  }
+
   Future<void> _delete(Customization item) async {
     final l10n = context.l10n;
     final choice = await showIdeDialog(
@@ -584,6 +877,9 @@ class CustomizeViewState extends State<CustomizeView> {
                 : LayoutBuilder(
                     builder: (context, constraints) {
                       final room = constraints.maxWidth;
+                      if (_kind == CustomizationKind.plugins) {
+                        return _buildPlugins(l10n);
+                      }
                       final wide = room >= 700;
                       _wide = wide;
                       final open = _open;
@@ -745,6 +1041,199 @@ class CustomizeViewState extends State<CustomizeView> {
             item.description.toLowerCase().contains(query))
           item,
     ];
+  }
+
+  Widget _buildPlugins(AppLocalizations l10n) {
+    final openPlugin = _openPluginId == null
+        ? null
+        : _pluginController.managedPlugins
+              .where((item) => item.id == _openPluginId)
+              .firstOrNull;
+    if (_open case final open?) return _buildDetail(open, split: false);
+    return openPlugin != null
+        ? ManagedPluginDetailView(
+            key: ValueKey('plugin:${openPlugin.id}'),
+            plugin: openPlugin,
+            controller: _pluginController,
+            initialShowManifest: _openPluginManifestInitially,
+            readManifestText: (path) async {
+              try {
+                return await widget.store.read(path);
+              } on Object {
+                return null;
+              }
+            },
+            onBack: () => setState(() => _openPluginId = null),
+            menu: () => _pluginMenu(openPlugin, opened: true),
+          )
+        : _buildPluginsGrid(l10n);
+  }
+
+  List<ManagedPlugin> get _shownManagedPlugins {
+    final query = _query.text.trim().toLowerCase();
+    final all = _pluginController.managedPlugins;
+    if (query.isEmpty) return all;
+    return [
+      for (final plugin in all)
+        if (plugin.name.toLowerCase().contains(query) ||
+            plugin.id.toLowerCase().contains(query) ||
+            (plugin.description?.toLowerCase().contains(query) ?? false) ||
+            plugin.kernels.any((k) => k.toLowerCase().contains(query)) ||
+            plugin.modelProviders.any((m) => m.toLowerCase().contains(query)))
+          plugin,
+    ];
+  }
+
+  Widget _buildPluginsGrid(AppLocalizations l10n) {
+    final items = _shown;
+    final runtimeErrors = <String>[
+      if (_pluginController.lastError case final err? when err.isNotEmpty) err,
+      for (final entry in _pluginController.manifestErrors.entries)
+        '${p.basename(p.dirname(entry.key))}: ${entry.value}',
+    ];
+    final cards = _catalogLoading
+        ? const <Widget>[]
+        : buildOfficialRegistryCards(
+            context: context,
+            managedPlugins: _shownManagedPlugins,
+            legacyPluginCards: [
+              for (final item in items)
+                PluginSurfaceCard(
+                  avatarId: item.name,
+                  title: item.name,
+                  description: item.description,
+                  category: PluginCardCategory.agent,
+                  onTap: () => unawaited(_selectItem(item)),
+                  menu: () => _menu(item),
+                ),
+            ],
+            installedSkillNames: {
+              for (final s in _unifiedSkills ?? const <Customization>[]) s.name,
+            },
+            catalogEntries: _catalogEntries,
+            installingIds: _installingCatalogIds,
+            query: _query.text,
+            onInstallEntry: (entry) => unawaited(_installOfficialEntry(entry)),
+            onOpenPlugin: (plugin) => setState(() {
+              _openPluginId = plugin.id;
+              _openPluginManifestInitially = false;
+            }),
+            onTogglePlugin: (plugin, enabled) => unawaited(
+              _pluginController.setPluginEnabled(plugin.id, enabled),
+            ),
+            pluginMenu: _pluginMenu,
+          );
+
+    return WorkspaceWidthBuilder(
+      builder: (context, side, _) => Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          WorkspaceSearchHeader(
+            controller: _query,
+            placeholder: l10n.customizeSearchPlaceholder,
+            onSubmit: _search.flush,
+            sideInset: side,
+            filters: _buildChips(l10n),
+            below: [
+              if (_error case final error?) ...[
+                const SizedBox(height: 10),
+                Text(
+                  l10n.customizeLoadFailed('$error'),
+                  style: TextStyle(
+                    color: themeColors['errorForeground'],
+                    fontSize: 12,
+                  ),
+                ),
+              ],
+              for (final err in runtimeErrors)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: SelectableText(
+                    err,
+                    style: TextStyle(
+                      color: themeColors['errorForeground'],
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          Expanded(
+            child: ScrollEdgeFade(
+              fadeLength: 28,
+              child: CustomScrollView(
+                controller: _scroll,
+                slivers: [
+                  SliverPadding(
+                    padding: EdgeInsets.fromLTRB(side, 0, side, 14),
+                    sliver: SliverToBoxAdapter(
+                      child: OfficialRegistryHeader(
+                        registryUrl: _pluginController.registryUrl,
+                        loading: _catalogLoading,
+                        error: _catalogError,
+                        onInstallLocal: () => unawaited(_installLocalFolder()),
+                        onConfigureSource: () =>
+                            unawaited(_configureRegistrySource()),
+                        onRefreshCatalog: () =>
+                            unawaited(_loadOfficialCatalog(force: true)),
+                      ),
+                    ),
+                  ),
+                  if (!_catalogLoading)
+                    if (cards.isEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+                        sliver: SliverToBoxAdapter(
+                          child: _buildEmptyCard(
+                            _query.text.trim().isNotEmpty
+                                ? l10n.customizeNoMatches
+                                : l10n.customizeEmptyPlugins,
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(side, 0, side, 32),
+                        sliver: SliverGrid(
+                          gridDelegate: kPluginCardGridDelegate,
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) => cards[index],
+                            childCount: cards.length,
+                          ),
+                        ),
+                      ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEmptyCard(String message) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final fg = themeColors['editor.foreground'];
+    final cardBg = fg.withValues(alpha: fg.a * (isDark ? 0.05 : 0.042));
+    final contrastBorder = themeColors.get('contrastBorder');
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      decoration: BoxDecoration(
+        color: cardBg,
+        borderRadius: BorderRadius.circular(14),
+        border: contrastBorder == null
+            ? null
+            : Border.all(color: contrastBorder),
+      ),
+      child: SelectableText(
+        message,
+        style: TextStyle(
+          color: SettingsColors.textTertiary,
+          fontSize: 12.5,
+          height: 1.5,
+        ),
+      ),
+    );
   }
 
   Widget _buildList(AppLocalizations l10n, {required bool split}) {

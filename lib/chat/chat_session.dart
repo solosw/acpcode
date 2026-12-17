@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../kernel/acp/acp_kernel.dart';
 import '../kernel/agent_kernel.dart';
+import '../kernel/handoff_export.dart';
 import '../kernel/kernel_event.dart';
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
@@ -143,13 +144,14 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   ChatSession({
     KernelDescriptor? kernel,
     List<KernelDescriptor>? kernels,
-    this.kernelContext = const KernelContext(),
+    this._kernelContext = const KernelContext(),
     int historyCount = MockConversation.itemCount,
     List<FileChange> changes = const [],
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
-  }) : kernels = kernels ?? KernelRegistry.all {
+  }) : kernels = kernels ?? KernelRegistry.all,
+       _tracksRegistry = kernels == null {
     _openReview =
         openReview ??
         (reviewSupported
@@ -171,6 +173,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     }
     draft.addListener(_draftChanged);
     AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
+    if (_tracksRegistry) {
+      KernelRegistry.changes.addListener(_registryChanged);
+    }
     _connect(kernel ?? this.kernels.first);
   }
 
@@ -181,9 +186,15 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Kernels this session may switch to before its first message.
   final List<KernelDescriptor> kernels;
+  final bool _tracksRegistry;
 
   /// Where its kernel works, and the session it continues.
-  final KernelContext kernelContext;
+  KernelContext get kernelContext => _kernelContext;
+  KernelContext _kernelContext;
+
+  void _registryChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   /// How long the status row keeps hidden after the agent's text, with
   /// nothing new: the text is most often followed at once, by a tool or the
@@ -493,20 +504,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   KernelChoice? get kernelChoice {
     if (kernelLocked || kernels.length < 2) return null;
     final options = [for (final descriptor in kernels) descriptor.option];
-    final selected = options.cast<KernelOption?>().firstWhere(
-      (option) => option?.id == kernel.id,
-      orElse: () => options.first,
+    final selected = options.firstWhere(
+      (option) => option.id == kernel.id,
+      orElse: () => kernel.option,
     );
     return KernelChoice(
       options: options,
-      selected: selected ?? options.first,
-      onSelected: (option) =>
-          setKernel(kernels.firstWhere((k) => k.id == option.id)),
+      selected: selected,
+      onSelected: (option) {
+        final target = kernels.where((k) => k.id == option.id).firstOrNull;
+        if (target != null) setKernel(target);
+      },
     );
   }
 
   void setKernel(KernelDescriptor descriptor) {
     if (kernelLocked || descriptor.id == kernel.id) return;
+    _handoffGeneration++;
     unawaited(_subscription?.cancel());
     _kernel.dispose();
     _transcript = Transcript(
@@ -517,6 +531,91 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     // Reload modes, slash commands, and context usage for the new agent.
     if (_views > 0) _kernel.prepare();
     notifyListeners();
+  }
+
+  int _switchCounter = 0;
+  int _handoffGeneration = 0;
+  bool _hasSwitchedKernel = false;
+  String? _pendingHandoffNote;
+
+  /// Hands this conversation off to [target], preserving [_transcript] and
+  /// inserting a [KernelSwitchItem] divider when history already exists.
+  ///
+  /// - Switching into a kernel implementing [ConsumesHandoffContext] (such as
+  ///   plugin kernels) passes the exported Markdown via
+  ///   [KernelContext.handoffMarkdown].
+  /// - Switching back into Claude Code / ACP (or any kernel without
+  ///   [ConsumesHandoffContext]) wraps the exported Markdown in a
+  ///   `<system-reminder>` attached to the next turn's [KernelTurn.notes],
+  ///   leaving chat UI bubbles unaffected.
+  Future<bool> handoffToKernel(KernelDescriptor target) async {
+    if (_disposed || target.id == kernel.id || !target.supportsHandoff) {
+      return false;
+    }
+    if (_transcript.length == 0 && _kernelContext.resume == null) {
+      setKernel(target);
+      return true;
+    }
+
+    final gen = ++_handoffGeneration;
+    final from = kernel;
+    final fromSessionId = sessionId;
+    final fromResume = _kernelContext.resume;
+    final preferClaudeJsonl =
+        !_hasSwitchedKernel && from.id == KernelRegistry.claudeCode.id;
+
+    if (isStreaming) {
+      _kernel.cancel();
+    }
+
+    final markdown = await buildKernelHandoffMarkdown(
+      transcript: _transcript,
+      cwd: _kernelContext.cwd,
+      sessionId: fromSessionId,
+      resume: fromResume,
+      preferClaudeJsonl: preferClaudeJsonl,
+    );
+    if (_disposed || gen != _handoffGeneration) return false;
+
+    unawaited(_subscription?.cancel());
+    _kernel.dispose();
+
+    _transcript.appendKernelSwitch(
+      'kernel-switch:${++_switchCounter}',
+      KernelSwitchItem(
+        fromKernel: from.id,
+        toKernel: target.id,
+        fromName: from.label,
+        toName: target.label,
+      ),
+    );
+    _hasSwitchedKernel = true;
+    _cache.clear();
+    _quietTimer?.cancel();
+    _quiet = false;
+
+    _kernelContext = _kernelContext.copyWith(
+      handoffMarkdown: markdown,
+      clearResume: true,
+      clearHandoff: markdown == null,
+    );
+    _connect(target);
+    if (_kernel is ConsumesHandoffContext) {
+      _pendingHandoffNote = null;
+    } else if (markdown != null && markdown.trim().isNotEmpty) {
+      _pendingHandoffNote = wrapHandoffSystemReminder(
+        markdown,
+        fromLabel: from.label,
+      );
+    } else {
+      _pendingHandoffNote = null;
+    }
+
+    if (_views > 0) {
+      _kernel.prepare();
+    }
+    notifyListeners();
+    return true;
   }
 
   // --- Facets: what the kernel declares ------------------------------------------
@@ -1414,6 +1513,8 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
         }
       }
     }
+    final handoffNote = _pendingHandoffNote;
+    _pendingHandoffNote = null;
     final turn = KernelTurn(
       id: newTurnId(),
       // Pastes too long to send, kept in files the agent reads; a remote
@@ -1426,6 +1527,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       images: acceptsImages ? message.images : const [],
       now: now,
       notes: [
+        ?handoffNote,
         ...notes,
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
@@ -1650,9 +1752,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   @override
   void dispose() {
     _disposed = true;
+    _handoffGeneration++;
     draft.removeListener(_draftChanged);
     if (!_reviewClosed.isCompleted) _reviewClosed.complete();
     AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
+    if (_tracksRegistry) {
+      KernelRegistry.changes.removeListener(_registryChanged);
+    }
     _quietTimer?.cancel();
     _reviewScanTimer?.cancel();
     _pendingReviewEdits.clear();

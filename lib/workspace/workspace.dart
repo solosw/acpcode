@@ -345,10 +345,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
        resumes = resumes ?? ResumeAfterReset.current,
        icons = icons ?? IconLibrary(),
        l10n = l10n ?? (() => englishLocalizations),
+       _tracksRegistry = kernels == null,
        _kernels = [...(kernels ?? KernelRegistry.all)],
        _preferredKernel = (kernels ?? KernelRegistry.all).first,
        _store = preferences,
        _draftStore = drafts {
+    if (_tracksRegistry) KernelRegistry.changes.addListener(_registryChanged);
     this.icons
       ..onRemoved = _forgetIconImage
       ..addListener(notifyListeners);
@@ -357,6 +359,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The kernels new agents may run on.
   List<KernelDescriptor> get kernels => List.unmodifiable(_kernels);
   final List<KernelDescriptor> _kernels;
+  final bool _tracksRegistry;
+
+  void _registryChanged() => refreshKernels(KernelRegistry.all);
 
   /// Replaces the choices for newly created agents. Existing sessions keep
   /// their descriptor and are not interrupted.
@@ -1105,7 +1110,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final record = thread.record!;
         final chat = ChatSession(
           kernel: kernel,
-          kernels: kernels,
+          kernels: _tracksRegistry ? null : kernels,
           kernelContext: KernelContext(
             cwd: record.cwd,
             resume: record,
@@ -4572,7 +4577,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       updatedAt: DateTime.now(),
       open: () => ChatSession(
         kernel: kernel,
-        kernels: kernels,
+        kernels: _tracksRegistry ? null : kernels,
         kernelContext: KernelContext(
           cwd: cwd,
           settings: settings,
@@ -4649,7 +4654,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       updatedAt: record.updatedAt,
       open: () => ChatSession(
         kernel: kernel,
-        kernels: kernels,
+        kernels: _tracksRegistry ? null : kernels,
         kernelContext: KernelContext(
           cwd: record.cwd,
           resume: record,
@@ -5403,6 +5408,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    if (_tracksRegistry) {
+      KernelRegistry.changes.removeListener(_registryChanged);
+    }
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();

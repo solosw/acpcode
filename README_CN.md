@@ -34,6 +34,14 @@
 
 使用本分支请从本仓库 Releases 下载。上游官网、截图、性能数据及其他语言的 README 可能仍描述原版发行内容。
 
+## 接入其他 Agent
+
+支持 ACP 的程序可直接在 **设置 → Agents** 中配置。桌面版也支持从 **插件 → 安装本地目录** 加载可信的 Bun 插件。插件可以运行本机代码。请先检查来源和内容。
+
+1. 安装 Bun（已验证 1.3.14），确保应用能在 PATH 中找到它，或将 `BAOCODE_BUN` 设为可执行文件的绝对路径。
+2. 选择含有 `plugin.json` 的插件目录。可用 [Demo Agent](packages/bao_plugin_host/examples/demo-kernel) 测试，或参照 [TypeScript SDK](packages/bao_plugin_host/sdk/api.d.ts) 实现自己的 Agent。清单中的 `contributes.kernels` 要与 `ctx.kernels.provide` 注册的 ID 一致。
+3. 新建会话，在第一条消息发送前选择 Agent。内置 Codex、Antigravity 和 Claude Code 插件需要在项目所在机器上安装和配置相应 CLI。原生 Claude Code 保留原有历史。已有 ACP 配置与插件同名且 ID 相同时，优先使用 ACP 配置。
+
 ## 为什么做 BaoCode
 
 我们每天都在使用 Claude Code。终端适合运行它，却不适合阅读它：长篇 diff 很容易滚出视野，先前的步骤难以重新找到，审查修改又需要切换应用。BaoCode 就是我们希望为它提供的那个窗口。

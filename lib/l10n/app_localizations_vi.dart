@@ -7300,7 +7300,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarSearch => 'Tìm kiếm';
 
   @override
-  String get sidebarCustomize => 'Kỹ năng';
+  String get sidebarCustomize => 'Plugin';
 
   @override
   String get sidebarOpenProject => 'Dự án mở';
@@ -7360,13 +7360,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get paletteHintChangeFilter => 'Thay đổi bộ lọc';
 
   @override
-  String get customizeTitle => 'Tùy chỉnh';
+  String get customizeTitle => 'Plugin';
 
   @override
   String get customizeSearchPlaceholder => 'Tìm kiếm plugin, kỹ năng, MCP…';
 
   @override
-  String get customizeKindPlugins => 'Plugin';
+  String get customizeKindPlugins => 'Đã cài đặt';
 
   @override
   String get customizeKindMcps => 'MCP';
@@ -7399,7 +7399,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeScopeLocal => 'Địa phương';
 
   @override
-  String get customizeScopePlugin => 'Đã cài đặt';
+  String get customizeScopePlugin => 'Lõi và môi trường chạy';
 
   @override
   String get customizeUserOnly => 'Chỉ người dùng';
@@ -7414,8 +7414,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeNoMatches => 'Không có kết quả phù hợp';
 
   @override
-  String get customizeUnsupported =>
-      'Tùy chỉnh Claude Code cần có ứng dụng dành cho máy tính để bàn.';
+  String get customizeUnsupported => 'Cần ứng dụng máy tính để quản lý plugin.';
 
   @override
   String get customizeSave => 'Cứu';
@@ -7433,7 +7432,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeEdit => 'Biên tập';
 
   @override
-  String get customizeReadOnly => 'Chỉ đọc: Claude Code giữ chính tệp này.';
+  String get customizeReadOnly => 'Chỉ đọc. Tệp được quản lý tự động.';
 
   @override
   String get customizeEnabled => 'Đã bật';
@@ -7443,13 +7442,13 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      'Chưa được tải: đây là liên kết mà hệ thống không thể theo dõi. Cài đặt kỹ năng dưới dạng thư mục thực hoặc liên kết lại.';
+      'Không tải được liên kết. Hãy cài trực tiếp thư mục plugin hoặc tạo lại liên kết.';
 
   @override
   String get customizeBack => 'Mặt sau';
 
   @override
-  String get customizeClose => 'Đóng Tùy chỉnh';
+  String get customizeClose => 'Đóng plugin';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -7513,7 +7512,159 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get customizeEmptyPlugins =>
-      'Không có cài đặt nào. Cài đặt plugin bằng /plugin trong Claude Code.';
+      'Chưa tải plugin nào. Bạn có thể cài plugin từ thư mục trên máy.';
+
+  @override
+  String get pluginsTabOfficial => 'Chính thức';
+
+  @override
+  String get pluginsHostRunning => 'Đang chạy';
+
+  @override
+  String get pluginsHostIdle => 'Đang nghỉ';
+
+  @override
+  String get pluginsHostStarting => 'Đang khởi động…';
+
+  @override
+  String get pluginsHostReloading => 'Đang tải lại…';
+
+  @override
+  String get pluginsHostError => 'Lỗi tiến trình plugin';
+
+  @override
+  String get pluginsReload => 'Tải lại';
+
+  @override
+  String get pluginsInstallLocal => 'Cài từ thư mục…';
+
+  @override
+  String get pluginsOpenFolder => 'Mở thư mục';
+
+  @override
+  String get pluginsBadgeBuiltin => 'Tích hợp';
+
+  @override
+  String get pluginsBadgeInstalled => 'Đã cài đặt';
+
+  @override
+  String get pluginsBadgeOverriding => 'Thay thế bản tích hợp';
+
+  @override
+  String get pluginsBadgeKernel => 'Nhân';
+
+  @override
+  String get pluginsBadgeModel => 'Mô hình';
+
+  @override
+  String get pluginsBadgeInterceptor => 'Bộ chặn';
+
+  @override
+  String get pluginsBadgeSkill => 'Kỹ năng';
+
+  @override
+  String get pluginsConfigure => 'Cấu hình';
+
+  @override
+  String get pluginsViewManifest => 'Tệp kê khai';
+
+  @override
+  String get pluginsTabConfig => 'Cấu hình';
+
+  @override
+  String get pluginsResetDefaults => 'Khôi phục mặc định';
+
+  @override
+  String get pluginsUninstall => 'Gỡ cài đặt';
+
+  @override
+  String get pluginsRestoreBuiltin => 'Khôi phục bản tích hợp';
+
+  @override
+  String pluginsUninstallTitle(String name) {
+    return 'Gỡ cài đặt $name?';
+  }
+
+  @override
+  String pluginsUninstallMessage(String path) {
+    return 'Thao tác này sẽ xóa $path khỏi thư mục plugin của bạn.';
+  }
+
+  @override
+  String pluginsRestoreBuiltinMessage(String path) {
+    return 'Thao tác này sẽ xóa $path và khôi phục plugin tích hợp.';
+  }
+
+  @override
+  String get pluginsNoConfigFields => 'Plugin này không có tham số cấu hình.';
+
+  @override
+  String get pluginsConfigModified => 'Đã sửa đổi';
+
+  @override
+  String get pluginsConfigApply => 'Áp dụng';
+
+  @override
+  String get pluginsConfigArrayHint => 'Phân tách các giá trị bằng dấu phẩy';
+
+  @override
+  String get pluginsInstallInvalidFolder =>
+      'Không tìm thấy plugin.json hoặc SKILL.md. Hãy chọn thư mục gốc của plugin hoặc kỹ năng.';
+
+  @override
+  String get pluginsOfficialTitle => 'Kho plugin chính thức của BaoCode';
+
+  @override
+  String get pluginsOfficialPendingBody =>
+      'Kho plugin công khai đang được xây dựng. Bạn có thể cài từ thư mục trên máy hoặc kết nối nguồn riêng.';
+
+  @override
+  String pluginsOfficialConnectedBody(String source) {
+    return 'Nguồn đã kết nối là $source';
+  }
+
+  @override
+  String get pluginsRegistryConfigure => 'Nguồn kho…';
+
+  @override
+  String get pluginsRegistryDialogTitle => 'Nguồn kho plugin chính thức';
+
+  @override
+  String get pluginsRegistryHint =>
+      'https://.../registry.json hoặc đường dẫn thư mục';
+
+  @override
+  String get pluginsRegistryClear => 'Đặt lại';
+
+  @override
+  String get pluginsOfficialSectionBundled => 'BaoCode chính thức';
+
+  @override
+  String get pluginsOfficialSectionCatalog => 'Danh mục';
+
+  @override
+  String get pluginsStatusBundled => 'Tích hợp';
+
+  @override
+  String get pluginsStatusInstalled => 'Đã cài đặt';
+
+  @override
+  String get pluginsActionInstall => 'Cài đặt';
+
+  @override
+  String get pluginsActionUpdate => 'Cập nhật';
+
+  @override
+  String get pluginsInstalling => 'Đang cài đặt…';
+
+  @override
+  String get pluginsSectionUserSkills => 'Plugin người dùng · Kỹ năng';
+
+  @override
+  String get pluginsSectionProjectSkills => 'Plugin dự án · Kỹ năng';
+
+  @override
+  String get pluginsSectionSyncedSkills => 'Plugin đã đồng bộ · Kỹ năng';
 
   @override
   String get customizeEmptyMemory =>
@@ -10686,11 +10837,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String get builtinCoreCopiedDefault => 'Đã sao chép';
 
   @override
-  String get settingsSectionCustomize => 'Tùy chỉnh';
+  String get settingsSectionCustomize => 'Plugin';
 
   @override
   String get settingsCustomizeKeywords =>
-      'kỹ năng tác nhân con quy tắc lệnh tác nhân claude bộ nhớ hooks mcp plugin';
+      'plugin kỹ năng nhân tác nhân quy tắc lệnh claude bộ nhớ hooks mcp';
 
   @override
   String get stashTitle => 'cất giữ';

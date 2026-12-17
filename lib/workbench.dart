@@ -1605,7 +1605,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   /// Claude Code's customizations show in place of the chat.
   bool _customizing = false;
-  CustomizationKind _customizeKind = CustomizationKind.skills;
+  CustomizationKind _customizeKind = CustomizationKind.plugins;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
 
   /// The customizations of each remote host the sidebar has been on.
