@@ -1,15 +1,24 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_picker.dart';
 import '../chat/composer/kernel_option_text.dart';
+import '../chat/widgets/tool_call_row.dart' show scheduleCronIcon;
+import '../ide/ide_button.dart';
+import '../ide/ide_modal.dart';
 import '../kernel/agent_kernel.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/l10n.dart';
 import '../remote/remote_location.dart';
+import '../settings/pages/settings_widgets.dart';
+import '../theme/app_theme.dart';
+import '../theme/codicons.dart';
 import '../workspace/workspace.dart';
+import '../workspace/workspace_page_header.dart';
+import 'schedule_label.dart';
 import 'scheduled_executor.dart';
 import 'scheduled_task.dart';
 import 'task_scheduler.dart';
@@ -43,229 +52,362 @@ class _ScheduledTasksViewState extends State<ScheduledTasksView> {
   ScheduledTask? _editing;
   bool _creating = false;
 
+  void _closeEditor() => setState(() {
+    _creating = false;
+    _editing = null;
+  });
+
+  Future<void> _delete(ScheduledTask task) async {
+    final l10n = context.l10n;
+    final confirmed = await showIdeModal<bool>(
+      context,
+      builder: (context) => IdeModal(
+        title: l10n.scheduledDelete,
+        width: 380,
+        actions: [
+          IdeButton(
+            label: l10n.scheduledCancel,
+            secondary: true,
+            onPressed: () => Navigator.pop(context, false),
+          ),
+          IdeButton(
+            label: l10n.scheduledDelete,
+            onPressed: () => Navigator.pop(context, true),
+          ),
+        ],
+        child: Text(
+          task.name,
+          style: SettingsText.label,
+          maxLines: 4,
+          overflow: TextOverflow.ellipsis,
+        ),
+      ),
+    );
+    if (confirmed == true && mounted) await widget.scheduler.remove(task);
+  }
+
+  Future<void> _openChat(ScheduledTask task) async {
+    try {
+      final thread = await widget.workspace.scheduledAgent(
+        location: task.sessionLocation ?? task.worktree ?? task.project,
+        kernelId: task.kernel,
+        settings: task.settings,
+        resumeId: task.sessionId,
+      );
+      if (mounted) widget.onOpenAgent(thread);
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+    }
+  }
+
+  Widget _clock(double size, Color color) => SvgPicture.asset(
+    scheduleCronIcon,
+    width: size,
+    height: size,
+    colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+  );
+
+  Widget _taskRow(ScheduledTask task) {
+    final l10n = context.l10n;
+    final scheduler = widget.scheduler;
+    final running = scheduler.running(task.id);
+    final path = task.worktree ?? task.project;
+    final agent =
+        widget.workspace.kernels
+            .where((k) => k.id == task.kernel)
+            .firstOrNull
+            ?.label ??
+        task.kernel;
+    final preview = task.script.isEmpty ? task.prompt : '\$ ${task.script}';
+    return SettingsCard(
+      key: ValueKey(task.id),
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(14, 10, 10, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  if (running)
+                    const SizedBox.square(
+                      dimension: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  else
+                    _clock(
+                      16,
+                      task.enabled ? AppColors.accent : AppColors.textFaint,
+                    ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Tooltip(
+                      message: task.name,
+                      child: Text(
+                        task.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: SettingsText.label.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: task.enabled
+                              ? AppColors.textPrimary
+                              : AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: l10n.scheduledRunNow,
+                    icon: const Icon(Codicons.play),
+                    onPressed: running
+                        ? null
+                        : () => unawaited(scheduler.run(task)),
+                  ),
+                  IconButton(
+                    tooltip: l10n.scheduledEdit,
+                    icon: const Icon(Codicons.edit),
+                    onPressed: running
+                        ? null
+                        : () => setState(() => _editing = task),
+                  ),
+                  IconButton(
+                    tooltip: l10n.scheduledDelete,
+                    icon: const Icon(Codicons.trash),
+                    onPressed: running ? null : () => unawaited(_delete(task)),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: SettingsSwitch(
+                      semanticLabel: task.name,
+                      value: task.enabled,
+                      onChanged: (v) =>
+                          unawaited(scheduler.setEnabled(task, v)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                spacing: 12,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: SettingsColors.hover,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 7,
+                        vertical: 2,
+                      ),
+                      child: Text(
+                        scheduleLabel(task.schedule, l10n),
+                        style: SettingsText.description.copyWith(
+                          color: AppColors.text,
+                        ),
+                      ),
+                    ),
+                  ),
+                  Tooltip(
+                    message: path,
+                    child: Text(
+                      '$agent · $path',
+                      style: SettingsText.description,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+              if (preview != task.name) ...[
+                const SizedBox(height: 8),
+                Text(
+                  preview,
+                  style: task.script.isEmpty
+                      ? SettingsText.label
+                      : SettingsText.path,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ],
+              if (task.error case final error?) ...[
+                const SizedBox(height: 8),
+                SelectableText(
+                  error,
+                  style: SettingsText.description.copyWith(
+                    color: Theme.of(context).colorScheme.error,
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+          child: Wrap(
+            spacing: 16,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                '${l10n.scheduledNextRun}  ${_date(context, task.nextRun)}',
+                style: SettingsText.description,
+              ),
+              Text(
+                '${l10n.scheduledLastRun}  ${_date(context, task.lastRun)}',
+                style: SettingsText.description,
+              ),
+              if (task.sessionId != null)
+                IdeButton(
+                  secondary: true,
+                  icon: Codicons.commentDiscussion,
+                  label: l10n.scheduledOpenChat,
+                  onPressed: () => unawaited(_openChat(task)),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.scheduler,
     builder: (context, _) {
       final l10n = context.l10n;
       final scheduler = widget.scheduler;
-      return Column(
-        children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(widget.titleBarInset, 8, 12, 8),
-            child: Row(
-              children: [
-                ?widget.leading,
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    l10n.scheduledTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                ),
-                if (!_creating && _editing == null)
-                  TextButton.icon(
-                    onPressed: scheduler.ready
-                        ? () => setState(() => _creating = true)
-                        : null,
-                    icon: const Icon(Icons.add),
-                    label: Text(l10n.scheduledCreate),
-                  ),
-                IconButton(
-                  onPressed: widget.onClose,
-                  tooltip: l10n.scheduledClose,
-                  icon: const Icon(Icons.close),
-                ),
-              ],
+      final tasks = scheduler.tasks;
+      final editing = _creating || _editing != null;
+      return IconButtonTheme(
+        data: IconButtonThemeData(
+          style: IconButton.styleFrom(
+            foregroundColor: AppColors.textMuted,
+            iconSize: 16,
+            padding: EdgeInsets.zero,
+            minimumSize: const Size.square(30),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(6),
             ),
           ),
-          const Divider(height: 1),
-          Expanded(
-            child: _creating || _editing != null
-                ? _TaskEditor(
-                    key: ValueKey(_editing?.id ?? 'new'),
-                    workspace: widget.workspace,
-                    task: _editing,
-                    onCancel: () => setState(() {
-                      _creating = false;
-                      _editing = null;
-                    }),
-                    onSave: (task) async {
-                      await scheduler.save(task);
-                      if (mounted) {
-                        setState(() {
-                          _creating = false;
-                          _editing = null;
-                        });
-                      }
-                    },
-                  )
-                : !scheduler.ready
-                ? const Center(child: CircularProgressIndicator())
-                : ListView(
-                    padding: const EdgeInsets.all(20),
-                    children: [
-                      Text(l10n.scheduledRuntimeHint),
-                      const SizedBox(height: 20),
-                      if (scheduler.tasks.isEmpty)
-                        Padding(
-                          padding: const EdgeInsets.all(36),
-                          child: Center(child: Text(l10n.scheduledEmpty)),
+        ),
+        child: WorkspaceWidthBuilder(
+          builder: (context, side, width) => Column(
+            children: [
+              Padding(
+                padding: EdgeInsets.fromLTRB(
+                  widget.titleBarInset.clamp(side, double.infinity),
+                  WorkspacePageMetrics.topPadding,
+                  side,
+                  WorkspacePageMetrics.headerBottomGap,
+                ),
+                child: Row(
+                  children: [
+                    ?widget.leading,
+                    if (widget.leading != null) const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _creating
+                            ? l10n.scheduledCreate
+                            : _editing?.name ?? l10n.scheduledTitle,
+                        style: SettingsText.title,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    if (!editing)
+                      IdeButton(
+                        label: l10n.scheduledCreate,
+                        icon: Codicons.add,
+                        radius: 8,
+                        onPressed: scheduler.ready
+                            ? () => setState(() => _creating = true)
+                            : null,
+                      ),
+                    const SizedBox(width: 6),
+                    IconButton(
+                      onPressed: widget.onClose,
+                      tooltip: l10n.scheduledClose,
+                      icon: const Icon(Codicons.close),
+                    ),
+                  ],
+                ),
+              ),
+              Expanded(
+                child: editing
+                    ? Padding(
+                        padding: EdgeInsets.symmetric(horizontal: side),
+                        child: _TaskEditor(
+                          key: ValueKey(_editing?.id ?? 'new'),
+                          workspace: widget.workspace,
+                          task: _editing,
+                          onCancel: _closeEditor,
+                          onSave: (task) async {
+                            await scheduler.save(task);
+                            if (mounted) _closeEditor();
+                          },
                         ),
-                      for (final task in scheduler.tasks)
-                        Card(
-                          child: Padding(
-                            padding: const EdgeInsets.all(12),
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Switch(
-                                      value: task.enabled,
-                                      onChanged: (v) => unawaited(
-                                        scheduler.setEnabled(task, v),
-                                      ),
-                                    ),
-                                    Expanded(
-                                      child: Text(
-                                        task.name,
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .titleSmall,
-                                      ),
-                                    ),
-                                    if (scheduler.running(task.id))
-                                      const SizedBox(
-                                        width: 18,
-                                        height: 18,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      ),
-                                    IconButton(
-                                      tooltip: l10n.scheduledRunNow,
-                                      icon: const Icon(Icons.play_arrow),
-                                      onPressed: scheduler.running(task.id)
-                                          ? null
-                                          : () =>
-                                                unawaited(scheduler.run(task)),
-                                    ),
-                                    IconButton(
-                                      tooltip: l10n.scheduledEdit,
-                                      icon: const Icon(Icons.edit_outlined),
-                                      onPressed: scheduler.running(task.id)
-                                          ? null
-                                          : () =>
-                                                setState(() => _editing = task),
-                                    ),
-                                    IconButton(
-                                      tooltip: l10n.scheduledDelete,
-                                      icon: const Icon(Icons.delete_outline),
-                                      onPressed: scheduler.running(task.id)
-                                          ? null
-                                          : () async {
-                                              final confirmed =
-                                                  await showDialog<bool>(
-                                                    context: context,
-                                                    builder: (context) => AlertDialog(
-                                                      title: Text(
-                                                        l10n.scheduledDelete,
-                                                      ),
-                                                      content: Text(task.name),
-                                                      actions: [
-                                                        TextButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                context,
-                                                                false,
-                                                              ),
-                                                          child: Text(
-                                                            l10n.scheduledCancel,
-                                                          ),
-                                                        ),
-                                                        TextButton(
-                                                          onPressed: () =>
-                                                              Navigator.pop(
-                                                                context,
-                                                                true,
-                                                              ),
-                                                          child: Text(
-                                                            l10n.scheduledDelete,
-                                                          ),
-                                                        ),
-                                                      ],
-                                                    ),
-                                                  );
-                                              if (confirmed == true) {
-                                                await scheduler.remove(task);
-                                              }
-                                            },
-                                    ),
-                                  ],
-                                ),
-                                Text(
-                                  '${task.kernel} · ${task.worktree ?? task.project}',
-                                ),
-                                Text(
-                                  task.script.isEmpty
-                                      ? task.prompt
-                                      : '\$ ${task.script}',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  '${l10n.scheduledNextRun}: ${_date(context, task.nextRun)} · ${l10n.scheduledLastRun}: ${_date(context, task.lastRun)}',
-                                ),
-                                if (task.error case final error?)
-                                  SelectableText(
-                                    error,
-                                    style: TextStyle(
-                                      color: Theme.of(context)
-                                          .colorScheme
-                                          .error,
-                                    ),
-                                  ),
-                                if (task.sessionId != null)
-                                  TextButton(
-                                    onPressed: () async {
-                                      try {
-                                        final thread = await widget.workspace
-                                            .scheduledAgent(
-                                              location:
-                                                  task.sessionLocation ??
-                                                  task.worktree ??
-                                                  task.project,
-                                              kernelId: task.kernel,
-                                              settings: task.settings,
-                                              resumeId: task.sessionId,
-                                            );
-                                        if (mounted) widget.onOpenAgent(thread);
-                                      } on Object catch (error) {
-                                        if (context.mounted) {
-                                          ScaffoldMessenger.of(
-                                            context,
-                                          ).showSnackBar(
-                                            SnackBar(
-                                              content: Text(error.toString()),
-                                            ),
-                                          );
-                                        }
-                                      }
-                                    },
-                                    child: Text(l10n.scheduledOpenChat),
-                                  ),
-                              ],
+                      )
+                    : !scheduler.ready
+                    ? const Center(child: CircularProgressIndicator())
+                    : Column(
+                        children: [
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(side, 0, side, 14),
+                            child: Align(
+                              alignment: Alignment.centerLeft,
+                              child: Text(
+                                l10n.scheduledRuntimeHint,
+                                style: SettingsText.description,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
+                          Expanded(
+                            child: tasks.isEmpty
+                                ? Center(
+                                    child: Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: side,
+                                      ),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          _clock(28, AppColors.textFaint),
+                                          const SizedBox(height: 10),
+                                          Text(
+                                            l10n.scheduledEmpty,
+                                            textAlign: TextAlign.center,
+                                            style: SettingsText.description,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  )
+                                : ListView.separated(
+                                    padding: EdgeInsets.fromLTRB(
+                                      side,
+                                      0,
+                                      side,
+                                      20,
+                                    ),
+                                    itemCount: tasks.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(height: 10),
+                                    itemBuilder: (_, i) => _taskRow(tasks[i]),
+                                  ),
+                          ),
+                        ],
+                      ),
+              ),
+            ],
           ),
-        ],
+        ),
       );
     },
   );
@@ -576,7 +718,7 @@ class _TaskEditorState extends State<_TaskEditor> {
     child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(label, style: Theme.of(context).textTheme.labelLarge),
+        Text(label, style: SettingsText.heading),
         const SizedBox(height: 6),
         child,
       ],
@@ -766,6 +908,7 @@ class _TaskEditorState extends State<_TaskEditor> {
                   unawaited(_configure());
                 },
               ),
+              if (!_newWorktree) const SizedBox(height: 6),
               if (!_newWorktree)
                 Row(
                   children: [
@@ -798,11 +941,15 @@ class _TaskEditorState extends State<_TaskEditor> {
                     IconButton(
                       onPressed: _project == null ? null : _loadWorktrees,
                       tooltip: l10n.scheduledLoadWorktrees,
-                      icon: const Icon(Icons.refresh),
+                      icon: const Icon(Codicons.refresh),
                     ),
                   ],
                 ),
-              if (_newWorktree) Text(l10n.scheduledNewWorktreeHint),
+              if (_newWorktree)
+                Text(
+                  l10n.scheduledNewWorktreeHint,
+                  style: SettingsText.description,
+                ),
             ],
           ),
         ),
@@ -829,6 +976,7 @@ class _TaskEditorState extends State<_TaskEditor> {
                   _resetSession();
                 }),
               ),
+              if (_reuse && !_newWorktree) const SizedBox(height: 6),
               if (_reuse && !_newWorktree)
                 DropdownButtonFormField<String>(
                   key: ValueKey('session-$selectedSessionId'),
@@ -891,6 +1039,7 @@ class _TaskEditorState extends State<_TaskEditor> {
           _field(
             l10n.scheduledDays,
             DropdownButtonFormField<String>(
+              isExpanded: true,
               key: ValueKey(_days.toList()..sort()),
               initialValue: _days.length == 7
                   ? 'daily'
@@ -951,7 +1100,7 @@ class _TaskEditorState extends State<_TaskEditor> {
                 );
                 if (mounted && time != null) setState(() => _time = time);
               },
-              icon: const Icon(Icons.schedule),
+              icon: const Icon(Codicons.clock, size: 15),
               label: Text(_time.format(context)),
             ),
           ),
@@ -1003,7 +1152,7 @@ class _TaskEditorState extends State<_TaskEditor> {
               ],
             ),
           ),
-          Text(l10n.scheduledIntervalHint),
+          Text(l10n.scheduledIntervalHint, style: SettingsText.description),
         ],
         if (_scheduleKind == TaskScheduleKind.cron) ...[
           _field(
@@ -1018,7 +1167,7 @@ class _TaskEditorState extends State<_TaskEditor> {
               ),
             ),
           ),
-          Text(l10n.scheduledCronHint),
+          Text(l10n.scheduledCronHint, style: SettingsText.description),
         ],
         if (schedule != null)
           Padding(
@@ -1026,6 +1175,7 @@ class _TaskEditorState extends State<_TaskEditor> {
             child: Text(
               '${l10n.scheduledNextRun}: ${_date(context, schedule.nextAfter(DateTime.now()))}',
               key: const ValueKey('scheduled-next-preview'),
+              style: SettingsText.description.copyWith(color: AppColors.text),
             ),
           ),
       ],
@@ -1034,6 +1184,8 @@ class _TaskEditorState extends State<_TaskEditor> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         _field(l10n.scheduledName, TextField(controller: _name)),
+        Text(l10n.scheduledPrompt, style: SettingsText.heading),
+        const SizedBox(height: 6),
         Expanded(
           child: TextField(
             key: const ValueKey('scheduled-prompt'),
@@ -1043,102 +1195,172 @@ class _TaskEditorState extends State<_TaskEditor> {
             minLines: null,
             textAlignVertical: TextAlignVertical.top,
             onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              labelText: l10n.scheduledPrompt,
-              alignLabelWithHint: true,
-              border: const OutlineInputBorder(),
-            ),
           ),
         ),
-        const SizedBox(height: 8),
-        Text(l10n.scheduledPromptHint),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
+        Text(l10n.scheduledPromptHint, style: SettingsText.description),
+        const SizedBox(height: 16),
+        Text(l10n.scheduledScript, style: SettingsText.heading),
+        const SizedBox(height: 6),
         TextField(
           key: const ValueKey('scheduled-script'),
           controller: _script,
           minLines: 2,
           maxLines: 4,
           onChanged: (_) => setState(() {}),
-          style: const TextStyle(fontFamily: 'monospace'),
-          decoration: InputDecoration(
-            labelText: l10n.scheduledScript,
-            helperText: l10n.scheduledScriptHint,
-            helperMaxLines: 3,
-            border: const OutlineInputBorder(),
-          ),
+          style: SettingsText.path,
         ),
+        const SizedBox(height: 6),
+        Text(l10n.scheduledScriptHint, style: SettingsText.description),
       ],
     );
-    return Column(
-      children: [
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) => constraints.maxWidth >= 760
-                ? Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: const EdgeInsets.all(20),
-                          child: prompt,
-                        ),
-                      ),
-                      SizedBox(
-                        width: 320,
-                        child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(20),
-                          child: config,
-                        ),
-                      ),
-                    ],
-                  )
-                : ListView(
-                    padding: const EdgeInsets.all(16),
-                    children: [
-                      config,
-                      SizedBox(height: 400, child: prompt),
-                    ],
-                  ),
-          ),
+    final theme = Theme.of(context);
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(8),
+      borderSide: BorderSide(color: SettingsColors.stroke),
+    );
+    final controls = SettingsCard(
+      children: [Padding(padding: const EdgeInsets.all(14), child: config)],
+    );
+    return Theme(
+      data: theme.copyWith(
+        textTheme: theme.textTheme.copyWith(
+          titleMedium: SettingsText.label,
+          bodyLarge: SettingsText.label,
         ),
-        if (_error != null)
-          Padding(
-            padding: const EdgeInsets.all(8),
-            child: SelectableText(
-              _error!,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
+        inputDecorationTheme: theme.inputDecorationTheme.copyWith(
+          isDense: true,
+          filled: true,
+          fillColor: AppColors.conversationSurface,
+          contentPadding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 11,
+          ),
+          border: border,
+          enabledBorder: border,
+          disabledBorder: border,
+          focusedBorder: border.copyWith(
+            borderSide: BorderSide(color: AppColors.accent),
+          ),
+          hintStyle: SettingsText.description,
+          errorMaxLines: 4,
+        ),
+        chipTheme: theme.chipTheme.copyWith(
+          labelStyle: SettingsText.description,
+          showCheckmark: false,
+          selectedColor: AppColors.accent.withValues(alpha: .18),
+          side: BorderSide(color: SettingsColors.stroke),
+          shape: const StadiumBorder(),
+        ),
+      ),
+      child: Column(
+        children: [
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final wide = constraints.maxWidth >= 700;
+                final form = SizedBox(
+                  height: wide && constraints.maxHeight > 510
+                      ? constraints.maxHeight - 16
+                      : 494,
+                  child: prompt,
+                );
+                return wide
+                    ? Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              primary: false,
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: form,
+                            ),
+                          ),
+                          const SizedBox(width: 20),
+                          SizedBox(
+                            width: 320,
+                            child: SingleChildScrollView(
+                              primary: false,
+                              padding: const EdgeInsets.only(bottom: 16),
+                              child: controls,
+                            ),
+                          ),
+                        ],
+                      )
+                    : ListView(
+                        padding: const EdgeInsets.only(bottom: 16),
+                        children: [controls, const SizedBox(height: 16), form],
+                      );
+              },
             ),
           ),
-        const Divider(height: 1),
-        Padding(
-          padding: const EdgeInsets.all(12),
-          child: Wrap(
-            alignment: WrapAlignment.end,
-            spacing: 12,
-            runSpacing: 8,
-            children: [
-              Text(l10n.scheduledRuntimeHint),
-              TextButton(
-                onPressed: _saving ? null : widget.onCancel,
-                child: Text(l10n.scheduledCancel),
+          if (_error != null)
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 100),
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.all(8),
+                child: SelectableText(
+                  _error!,
+                  style: TextStyle(color: theme.colorScheme.error),
+                ),
               ),
-              FilledButton(
-                onPressed:
-                    _saving ||
-                        _loading ||
-                        _picking ||
-                        _error != null ||
-                        _preview == null ||
-                        schedule == null ||
-                        !_hasMessage
-                    ? null
-                    : _save,
-                child: Text(l10n.scheduledSave),
-              ),
-            ],
+            ),
+          Divider(height: 1, color: SettingsColors.divider),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final hint = Text(
+                  l10n.scheduledRuntimeHint,
+                  style: SettingsText.description,
+                );
+                final actions = Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: _saving ? null : widget.onCancel,
+                      child: Text(l10n.scheduledCancel),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: FilledButton.styleFrom(
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        textStyle: const TextStyle(fontSize: 13),
+                      ),
+                      onPressed:
+                          _saving ||
+                              _loading ||
+                              _picking ||
+                              _error != null ||
+                              _preview == null ||
+                              schedule == null ||
+                              !_hasMessage
+                          ? null
+                          : _save,
+                      child: Text(l10n.scheduledSave),
+                    ),
+                  ],
+                );
+                return constraints.maxWidth < 520
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [hint, const SizedBox(height: 8), actions],
+                      )
+                    : Row(
+                        children: [
+                          Expanded(child: hint),
+                          const SizedBox(width: 12),
+                          actions,
+                        ],
+                      );
+              },
+            ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 

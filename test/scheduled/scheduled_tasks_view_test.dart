@@ -1,4 +1,8 @@
 import 'package:baocode/chat/composer/composer_picker.dart';
+import 'package:baocode/ide/ide_button.dart';
+import 'package:baocode/ide/ide_switch.dart';
+import 'package:baocode/l10n/l10n.dart';
+import 'package:baocode/scheduled/scheduled_task.dart';
 import 'package:baocode/scheduled/scheduled_tasks_view.dart';
 import 'package:baocode/scheduled/task_scheduler.dart';
 import 'package:baocode/sidebar/sidebar.dart';
@@ -11,6 +15,83 @@ import 'package:flutter_test/flutter_test.dart';
 import 'task_test_support.dart';
 
 void main() {
+  testWidgets('narrow task list shows the schedule and keeps actions usable', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final workspace = Workspace(kernels: [taskDescriptor([])]);
+    addTearDown(workspace.dispose);
+    var runs = 0;
+    final scheduler = TaskScheduler(
+      store: MemoryPreferenceStore(),
+      execute: (_, _) async {
+        runs++;
+      },
+    );
+    addTearDown(scheduler.dispose);
+    await scheduler.load(startTimer: false);
+    final task = ScheduledTask(
+      id: 'report',
+      name: 'Weekly report ' * 8,
+      prompt: 'Summarize changes',
+      kernel: 'claude',
+      project: 'ssh://dev/home/projects/very-long-project-name',
+      schedule: TaskSchedule(hour: 9, minute: 5, days: {5, 1}),
+    );
+    await scheduler.save(task);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ScheduledTasksView(
+            scheduler: scheduler,
+            workspace: workspace,
+            onClose: () {},
+            onOpenAgent: (_) {},
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final l10n = tester.element(find.byType(ScheduledTasksView)).l10n;
+    expect(find.textContaining('09:05'), findsOneWidget);
+    await tester.tap(find.byType(IdeSwitch));
+    await tester.pumpAndSettle();
+    expect(task.enabled, isFalse);
+    expect(task.nextRun, isNull);
+    await tester.tap(find.byTooltip(l10n.scheduledRunNow));
+    await tester.pumpAndSettle();
+    expect(runs, 1);
+    await tester.tap(find.byTooltip(l10n.scheduledDelete));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(IdeButton, l10n.scheduledCancel));
+    await tester.pumpAndSettle();
+    expect(scheduler.tasks.single, task);
+    await tester.tap(find.byTooltip(l10n.scheduledDelete));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(IdeButton, l10n.scheduledDelete));
+    await tester.pumpAndSettle();
+    expect(scheduler.tasks, isEmpty);
+    expect(find.text(l10n.scheduledEmpty), findsOneWidget);
+    await tester.tap(find.text(l10n.scheduledCreate));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('scheduled-script')),
+      250,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.scheduledCancel));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.scheduledEmpty), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'switching agent and host reloads live choices in the selected remote project',
     (tester) async {

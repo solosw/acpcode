@@ -48,6 +48,7 @@ class RawDebugSession {
       ..add(debugAdapter.onError((err) => unawaited(_shutdown(error: err))))
       ..add(
         debugAdapter.onExit((code) {
+          _started = false;
           if (code != null && code != 0) {
             unawaited(_shutdown(error: StateError('exit code: $code')));
           } else {
@@ -70,7 +71,9 @@ class RawDebugSession {
   bool _readyForBreakpoints = false;
   Json _capabilities = {};
   bool _debugAdapterStopped = false;
+  bool _started = false;
   bool _inShutdown = false;
+  final _stopped = Completer<void>();
   bool _terminated = false;
   bool _firedAdapterExitEvent = false;
   DateTime _startTime = DateTime.now();
@@ -159,12 +162,21 @@ class RawDebugSession {
     if (adapter == null) {
       throw StateError('No debug adapter, can not start debug session.');
     }
-    await adapter.startSession();
+    await Future.any([
+      adapter.startSession(),
+      _stopped.future,
+    ]).timeout(switch (adapter.transport) {
+      DebugAdapterStartup(:final startTimeout) => startTimeout,
+      _ => const Duration(seconds: 30),
+    });
+    if (_inShutdown) throw const DebugCancelledError();
+    _started = true;
     _startTime = DateTime.now();
   }
 
   Future<Json?> initialize(Json args) async {
-    final response = await _send('initialize', args, showErrors: false);
+    final response = await _send('initialize', args, showErrors: false, timeout: const Duration(seconds: 30));
+    if (_inShutdown) throw const DebugCancelledError();
     if (response != null) _mergeCapabilities(response.obj('body'));
     return response;
   }
@@ -181,7 +193,11 @@ class RawDebugSession {
   //---- requests
 
   Future<Json?> launchOrAttach(Json config) async {
-    final response = await _send(config.str('request') ?? 'launch', config, showErrors: false);
+    final response = await _send(
+      config.str('request') ?? 'launch', config,
+      showErrors: false, timeout: const Duration(minutes: 5),
+    );
+    if (_inShutdown || _terminated) throw const DebugCancelledError();
     if (response != null) _mergeCapabilities(response.obj('body'));
     return response;
   }
@@ -191,7 +207,16 @@ class RawDebugSession {
     if (_capabilities.flag('supportsTerminateRequest')) {
       if (!_terminated) {
         _terminated = true;
-        return _send('terminate', {'restart': restart});
+        try {
+          final response = await _send(
+            'terminate', {'restart': restart}, timeout: const Duration(seconds: 2),
+          );
+          // Some adapters acknowledge terminate but never send terminated.
+          await _stopped.future.timeout(const Duration(seconds: 2));
+          return response;
+        } on Object {
+          // A failed terminate still needs a disconnect and transport cleanup.
+        }
       }
       await disconnect(terminateDebuggee: true, restart: restart);
       return null;
@@ -313,9 +338,9 @@ class RawDebugSession {
     bool? terminateDebuggee,
     bool? suspendDebuggee,
   }) async {
-    if (_inShutdown) return;
+    if (_inShutdown) return _stopped.future;
     _inShutdown = true;
-    if (_debugAdapter != null) {
+    if (_started && _debugAdapter != null) {
       try {
         final args = <String, Object?>{
           'restart': restart,
@@ -343,12 +368,17 @@ class RawDebugSession {
       final da = _debugAdapter;
       if (da != null) {
         _debugAdapter = null;
-        await da.stopSession();
-        _debugAdapterStopped = true;
+        try {
+          await da.stopSession().timeout(const Duration(seconds: 4));
+          _debugAdapterStopped = true;
+        } finally {
+          da.dispose();
+        }
       }
     } on Object {
       // Already gone.
     } finally {
+      _stopped.complete();
       _fireAdapterExitEvent(error);
     }
   }
@@ -367,6 +397,7 @@ class RawDebugSession {
   }
 
   Future<void> _dispatchRequest(Json request) async {
+    if (_inShutdown) return;
     final response = <String, Object?>{
       'type': 'response',
       'seq': 0,
@@ -425,6 +456,7 @@ class RawDebugSession {
     Duration? timeout,
     bool showErrors = true,
   }) {
+    if (_inShutdown && command != 'disconnect') return Future.value(null);
     final adapter = _debugAdapter;
     if (adapter == null) {
       if (_inShutdown) return Future.value(null);
@@ -436,7 +468,9 @@ class RawDebugSession {
     var cancelled = false;
     final requestId = adapter.sendRequest(command, args, (response) {
       cancelled = true;
-      if (response['success'] == true) {
+      if (_inShutdown && response['command'] == 'canceled') {
+        completer.complete(null);
+      } else if (response['success'] == true) {
         completer.complete(response);
       } else {
         completer.completeError(_handleErrorResponse(response, showErrors));
@@ -496,6 +530,7 @@ class RawDebugSession {
   }
 
   void dispose() {
+    if (!_inShutdown) unawaited(_shutdown());
     _toDispose.dispose();
     for (final e in [
       onDidInitialize,

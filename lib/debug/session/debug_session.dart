@@ -30,6 +30,7 @@ import '../common/debug_utils.dart';
 import '../common/repl_model.dart';
 import '../service/debug_service.dart';
 import '../service/debugger.dart';
+import 'debug_adapter.dart';
 import 'raw_debug_session.dart';
 
 const _triggeredBreakpointMaxDelay = Duration(milliseconds: 1500);
@@ -136,6 +137,8 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
   String? _subId;
   RawDebugSession? raw;
   bool _initialized = false;
+  bool _ended = false;
+  Completer<DebugAdapter?>? _creating;
   final Map<String, Source> _sources = {};
   final Map<int, Thread> _threads = {};
   List<int> _threadIds = [];
@@ -257,18 +260,36 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
       // A connection before: its listeners go.
       _shutdown();
     }
+    if (_disposed) throw const DebugCancelledError();
+    _initialized = false;
+    _ended = false;
     try {
-      final debugAdapter = await dbgr.createDebugAdapter(this);
-      raw = RawDebugSession(
+      final creating = _creating = Completer<DebugAdapter?>();
+      unawaited(dbgr.createDebugAdapter(this).then((adapter) {
+        if (creating.isCompleted) {
+          adapter.dispose();
+        } else {
+          creating.complete(adapter);
+        }
+      }, onError: (Object error, StackTrace trace) {
+        if (!creating.isCompleted) creating.completeError(error, trace);
+      }));
+      final debugAdapter = await creating.future.timeout(const Duration(seconds: 30));
+      _creating = null;
+      if (debugAdapter == null || _disposed || _ended) {
+        debugAdapter?.dispose();
+        throw const DebugCancelledError();
+      }
+      final connection = raw = RawDebugSession(
         debugAdapter,
         dbgr,
         _id,
         configuration.str('name') ?? '',
         onUserError: (message) => _debugService.host.showError(message),
       );
-      await raw!.start();
       _registerListeners();
-      await raw!.initialize({
+      await connection.start();
+      await connection.initialize({
         'clientID': 'vscode',
         'clientName': _debugService.host.productName,
         'adapterID': configuration['type'],
@@ -282,26 +303,24 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
         'supportsProgressReporting': true,
         'supportsInvalidatedEvent': true,
         'supportsMemoryReferences': true,
-        'supportsArgsCanBeInterpretedByShell': true,
         'supportsMemoryEvent': true,
         'supportsStartDebuggingRequest': true,
         'supportsANSIStyling': true,
       });
+      if (_disposed || _ended || raw != connection) throw const DebugCancelledError();
       _initialized = true;
       _changed();
-      rememberedCapabilities = raw!.capabilities;
+      rememberedCapabilities = connection.capabilities;
       _debugService.setExceptionBreakpointsForSession(
         this,
-        raw!.capabilities.objects('exceptionBreakpointFilters'),
+        connection.capabilities.objects('exceptionBreakpointFilters'),
       );
       _debugService.model.registerBreakpointModes(
         configuration.str('type') ?? '',
-        raw!.capabilities.objects('breakpointModes'),
+        connection.capabilities.objects('breakpointModes'),
       );
     } on Object {
-      _initialized = true;
-      _changed();
-      _shutdown();
+      await _failedStart();
       rethrow;
     }
   }
@@ -312,14 +331,20 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
     if (raw == null) {
       throw StateError("No debugger available, can not send 'launch or attach'");
     }
-    if (parentSession?.state == DebugState.inactive) throw const DebugCancelledError();
-    config['__sessionId'] = getId();
     try {
+      if (parentSession?.state == DebugState.inactive) throw const DebugCancelledError();
+      config['__sessionId'] = getId();
       await raw.launchOrAttach(config);
     } on Object {
-      _shutdown();
+      await _failedStart();
       rethrow;
     }
+  }
+
+  Future<void> _failedStart() async {
+    if (_disposed || _ended) return;
+    await raw?.disconnect(terminateDebuggee: configuration['request'] == 'launch');
+    if (!_disposed && !_ended) _onDidExitAdapter();
   }
 
   /// Terminates the adapter session (`terminate`, else `disconnect`).
@@ -1202,22 +1227,30 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
       }).toList();
 
   void _onDidExitAdapter([AdapterEndEvent? event]) {
+    if (_disposed || _ended) return;
+    _ended = true;
     _initialized = true;
     _model.setBreakpointSessionData(getId(), capabilities, null);
     _shutdown();
     onDidEndAdapter.fire(event);
   }
 
-  /// Disconnects and clears state; it can be initialized again.
-  void _shutdown() {
+  void _disposeConnection() {
+    final creating = _creating;
+    if (creating != null && !creating.isCompleted) creating.complete(null);
+    _creating = null;
     _rawListeners.clear();
     final raw = this.raw;
     if (raw != null) {
-      // Disconnect, and do not wait #127418.
-      unawaited(raw.disconnect().catchError((_) {}));
+      unawaited(raw.disconnect(terminateDebuggee: configuration['request'] == 'launch'));
       raw.dispose();
       this.raw = null;
     }
+  }
+
+  /// Disconnects and clears state; it can be initialized again.
+  void _shutdown() {
+    _disposeConnection();
     _passFocusScheduler.cancel();
     _fetchThreadsSchedulerValue?.cancel();
     _statusQueue.cancel();
@@ -1232,14 +1265,17 @@ class DebugSession extends ChangeNotifier implements DebugTreeElement {
   @override
   void dispose() {
     if (_disposed) return;
+    _disposed = true;
+    _initialized = true;
     _cancelAllRequests();
+    _disposeConnection();
+    _statusQueue.cancel();
     _rawListeners.dispose();
     _globalDisposables.dispose();
     _passFocusScheduler.dispose();
     _fetchThreadsSchedulerValue?.dispose();
     _replListener.dispose();
     _waitToResume = null;
-    _disposed = true;
     onDidChangeState.dispose();
     onDidEndAdapter.dispose();
     onDidLoadedSource.dispose();

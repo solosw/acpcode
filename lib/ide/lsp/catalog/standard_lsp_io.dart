@@ -5,12 +5,22 @@ import 'package:flutter/services.dart';
 
 import '../../../platform/data_dir.dart';
 import '../../../settings/jsonc_file.dart';
+import '../../managed_runtimes.dart';
 import '../install/mason_registry.dart';
 import '../install/mason_server_provider.dart';
+import '../local_lsp_manager.dart';
+import '../lsp_server_definition.dart';
 import '../packs/language_packs.dart';
 import '../packs/lsp_user_settings.dart';
 import 'bundled_lsp_catalog.dart';
 import 'standard_lsp.dart';
+
+LocalLspManager createManager(
+  String root,
+  LoadingLspCatalog catalog,
+  LspServerProvider provider,
+) =>
+    LocalLspManager(root, catalog, provider, runtimes: ManagedRuntimes.current);
 
 Future<StandardLsp> loadStandardLsp({AssetBundle? bundle}) async {
   final dataDirectory = DataDirectory.current;
@@ -41,11 +51,16 @@ Future<StandardLsp> loadStandardLsp({AssetBundle? bundle}) async {
       });
     })
     ..watch();
+  final runtimes = ManagedRuntimes.current;
   return StandardLsp(
     catalog: catalog,
     provider: MasonServerProvider(
       registry: await loadMasonRegistry(bundle: bundle),
       installRoot: dataDirectory.serversDir,
+      environment: () async => {
+        ...await runtimes.environment(),
+        'npm_config_ignore_scripts': 'true',
+      },
     ),
     packs: packs,
     dataDirectory: dataDirectory.path,

@@ -61,6 +61,25 @@ BaoCode's upstream design centers on Claude Code and its tools, skills, plugins,
 - **Notifications.** A system notification, a sound and a badge when an agent needs you or finishes. Close the window and the agents keep running in the menu bar or tray.
 - **Updates itself** in the background, or manually, or not at all.
 
+## Fast IDE local debugging and language services
+
+Open a local project and choose an entry point in Run and Debug. Saved configurations take priority. Entries marked **Detected** run directly. Click the gutter or press **F9** to toggle a breakpoint. **F5** starts or continues, **F10** steps over, **F11** steps into and **Shift+F5** stops. Check the folders in the first confirmation dialog before allowing project code to run. With no saved or detected configuration, F5 tries the current file.
+
+Fast IDE scans the root and common subprojects under `apps`, `packages` and `services` without running project scripts. It detects common Flutter/Dart, Python (including Django and FastAPI), Go, Node.js/TypeScript and Java entry points, plus existing Rust and CMake executables. To keep a detected entry, use the gear menu's **Save selected configuration to launch.json**. This appends just that entry to `.vscode/launch.json`. Use **Rescan for debug configurations** after adding entry points or building. Debug tasks such as `preLaunchTask` are unsupported.
+
+When you open a file, Fast IDE downloads missing supported language servers. After you confirm the workspace, it can also fetch debuggers on first use. On supported platforms it can supply Node.js with npm, Python 3, Go and JDK 21. Tools are cached under `servers/` in the BaoCode data directory without changing the global PATH or project virtual environments. First use requires network access for missing tools. Set `"autoInstallTools": false` in `User/lsp.json` to turn off automatic installation.
+
+| Language | Debugging setup |
+| --- | --- |
+| Python | Fast IDE uses the project's `.venv` or `venv` and fetches a private copy of debugpy if needed. Set `python` in the launch configuration to select another interpreter. |
+| JavaScript / TypeScript | Fast IDE supplies Node.js and js-debug. You can point `BAOCODE_JS_DEBUG` at vscode-js-debug's `src/dapDebugServer.js`. The runtime must support the TypeScript syntax used. |
+| Dart / Flutter | The corresponding SDK. Fast IDE recognizes FVM and `_test.dart` files. |
+| Go | Fast IDE supplies Go and Delve. To select a specific `dlv`, set `BAOCODE_DLV` to its absolute path. |
+| C / C++ / Rust | `lldb-dap` (via Xcode on macOS). Supply the path to an executable built with debug symbols. |
+| Java | Fast IDE supplies a JDK, JDT LS and Microsoft java-debug. It reloads JDT LS on first use of the plugin. Set `javaDebugJar` to choose your own plugin. |
+
+Language services detect Python dependency directories and clangd compilation databases. To allow project interpreters or SDKs to run automatically, add only folders you trust to `trustedToolchainRoots` in `User/lsp.json`. See [language settings](lib/ide/lsp/packs/README.md).
+
 ## Speed
 
 The figures below are retained from the upstream README and have not been re-measured for this fork. Actual performance depends on the version, hardware and agents in use.

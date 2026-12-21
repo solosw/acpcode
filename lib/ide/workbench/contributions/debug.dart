@@ -30,115 +30,124 @@ class DebugContribution extends WorkbenchRegistrations {
     final debug = services.get<DebugViewService>();
     final host = services.get<WorkbenchHost>();
     bool hasDebugger(WorkbenchServices _) => debug.service != null;
-    bool stopped(WorkbenchServices _) =>
-        debug.service != null && debugActionThread(debug.service!) != null;
+    bool canStart(WorkbenchServices _) =>
+        debug.service?.state == DebugState.inactive;
 
     /// One on the thread stepped (the focused one, else the first stopped).
     WorkbenchAction step(
       String id,
-      String title,
-      Future<void> Function(Thread thread) run,
-    ) => WorkbenchAction(
-      id: 'workbench.action.debug.$id',
-      category: 'Debug',
-      title: title,
-      precondition: stopped,
+      Future<void> Function(Thread thread) run, {
+      DebugState state = DebugState.stopped,
+    }) => WorkbenchAction.catalog(
+      'workbench.action.debug.$id',
+      precondition: (_) =>
+          debug.service?.state == state &&
+          debugActionThread(debug.service!) != null,
       run: (_, _) {
         final thread = switch (debug.service) {
           final service? => debugActionThread(service),
           null => null,
         };
-        if (thread != null) unawaited(run(thread));
+        if (thread != null) unawaited(run(thread).catchError(host.report));
       },
     );
 
-    if (debugEntryShown) {
-      add(
-        services.get<ActionRegistry>().registerAll([
-          WorkbenchAction(
-            id: 'workbench.view.debug',
-            category: 'View',
-            title: DebugStrings.en.runAndDebug,
-            precondition: hasDebugger,
-            run: (_, _) => host.showView(IdeSideView.debug),
-          ),
-          WorkbenchAction(
-            id: 'debug.start',
-            category: 'Debug',
-            title: 'Start Debugging',
-            precondition: hasDebugger,
-            run: (_, _) => debug.runAndDebug((view) => view.start()),
-          ),
-          WorkbenchAction(
-            id: 'debug.startFromConfig',
-            category: 'Debug',
-            title: 'Start Debugging from Configuration',
-            precondition: hasDebugger,
-            takesArgs: true,
-            run: (_, args) {
-              final config = args is Map ? args.cast<String, Object?>() : null;
-              debug.runAndDebug((view) => view.start(config: config));
-            },
-          ),
-          WorkbenchAction(
-            id: 'debug.addConfiguration',
-            category: 'Debug',
-            title: 'Add Configuration...',
-            precondition: hasDebugger,
-            run: (_, _) => debug.runAndDebug((view) => view.addConfiguration()),
-          ),
-          WorkbenchAction(
-            id: 'debug.openConfigFile',
-            category: 'Debug',
-            title: 'Open launch.json',
-            precondition: hasDebugger,
-            run: (_, _) => debug.runAndDebug((view) => view.openConfigFile()),
-          ),
-          WorkbenchAction(
-            id: 'workbench.action.debug.run',
-            category: 'Debug',
-            title: 'Run Without Debugging',
-            precondition: hasDebugger,
-            run: (_, _) =>
-                debug.runAndDebug((view) => view.runWithoutDebugging()),
-          ),
-          WorkbenchAction(
-            id: 'workbench.action.toggleRepl',
-            category: 'Debug',
-            title: 'Toggle Debug Console',
-            precondition: hasDebugger,
-            run: (_, _) => debug.toggleRepl(),
-          ),
-          WorkbenchAction(
-            id: 'workbench.action.debug.stop',
-            category: 'Debug',
-            title: 'Stop Debugging',
-            precondition: hasDebugger,
-            run: (_, _) => unawaited(debug.service?.stopSession(null)),
-          ),
-          WorkbenchAction(
-            id: 'workbench.action.debug.restart',
-            category: 'Debug',
-            title: 'Restart Debugging',
-            precondition: (_) =>
-                debug.service?.viewModel.focusedSession != null,
-            run: (_, _) {
-              final service = debug.service;
-              final session = service?.viewModel.focusedSession;
-              if (session != null) unawaited(service!.restartSession(session));
-            },
-          ),
-          step('continue', 'Continue', (thread) => thread.continue_()),
-          step('pause', 'Pause', (thread) => thread.pause()),
-          step('stepOver', 'Step Over', (thread) => thread.next()),
-          step('stepInto', 'Step Into', (thread) => thread.stepIn()),
-          step('stepOut', 'Step Out', (thread) => thread.stepOut()),
-        ]),
-      );
-    }
+    add(
+      services.get<ActionRegistry>().registerAll([
+        WorkbenchAction.catalog(
+          'workbench.view.debug',
+          precondition: hasDebugger,
+          run: (_, _) => host.showView(IdeSideView.debug),
+        ),
+        WorkbenchAction.catalog(
+          'debug.start',
+          precondition: canStart,
+          run: (_, _) => debug.runAndDebug((view) => view.start()),
+        ),
+        WorkbenchAction.catalog(
+          'debug.startFromConfig',
+          precondition: hasDebugger,
+          takesArgs: true,
+          run: (_, args) {
+            final config = args is Map ? args.cast<String, Object?>() : null;
+            debug.runAndDebug((view) => view.start(config: config));
+          },
+        ),
+        WorkbenchAction.catalog(
+          'debug.addConfiguration',
+          precondition: hasDebugger,
+          run: (_, _) => debug.runAndDebug((view) => view.addConfiguration()),
+        ),
+        WorkbenchAction.catalog(
+          'debug.openConfigFile',
+          precondition: hasDebugger,
+          run: (_, _) => debug.runAndDebug((view) => view.openConfigFile()),
+        ),
+        WorkbenchAction.catalog(
+          'workbench.action.debug.run',
+          precondition: canStart,
+          run: (_, _) =>
+              debug.runAndDebug((view) => view.runWithoutDebugging()),
+        ),
+        WorkbenchAction.catalog(
+          'workbench.action.toggleRepl',
+          precondition: hasDebugger,
+          run: (_, _) => debug.toggleRepl(),
+        ),
+        WorkbenchAction.catalog(
+          'workbench.action.debug.stop',
+          precondition: (_) => debug.inDebugMode,
+          run: (_, _) {
+            final service = debug.service!;
+            unawaited(
+              service
+                  .stopSession(
+                    service.viewModel.focusedSession,
+                    disconnect: service.viewModel.focusedSessionIsAttach,
+                  )
+                  .catchError(host.report),
+            );
+          },
+        ),
+        WorkbenchAction.catalog(
+          'workbench.action.debug.restart',
+          precondition: (_) => debug.service?.viewModel.focusedSession != null,
+          run: (_, _) {
+            final service = debug.service;
+            final session = service?.viewModel.focusedSession;
+            if (session != null) {
+              unawaited(
+                service!.restartSession(session).catchError(host.report),
+              );
+            }
+          },
+        ),
+        WorkbenchAction.catalog(
+          'editor.debug.action.toggleBreakpoint',
+          precondition: (_) {
+            final service = debug.service;
+            final editor = service?.host.activeEditor;
+            return editor != null &&
+                editor.lineNumber != null &&
+                service!.canSetBreakpointsIn(editor.languageId);
+          },
+          run: (_, _) =>
+              unawaited(debug.toggleBreakpoint().catchError(host.report)),
+        ),
+        step('continue', (thread) => thread.continue_()),
+        step('pause', (thread) => thread.pause(), state: DebugState.running),
+        step('stepOver', (thread) => thread.next()),
+        step('stepInto', (thread) => thread.stepIn()),
+        step('stepOut', (thread) => thread.stepOut()),
+      ]),
+    );
     add(
       services.get<ContextKeyService>().addProvider(
-        (key) => key == 'inDebugMode' ? debug.inDebugMode : null,
+        (key) => switch (key) {
+          'inDebugMode' => debug.inDebugMode,
+          'debugState' => debug.service?.state.name,
+          _ => null,
+        },
       ),
     );
     add(

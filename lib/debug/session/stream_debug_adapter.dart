@@ -43,6 +43,9 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   final void Function(String text)? onStderr;
 
   Process? _process;
+  Future<void>? _starting;
+  Future<void>? _stopping;
+  bool _disposed = false;
   StreamSubscription<List<int>>? _stdout;
   StreamSubscription<String>? _stderr;
 
@@ -50,7 +53,10 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   int? get pid => _process?.pid;
 
   @override
-  Future<void> start() async {
+  Future<void> start() => _starting ??= _start();
+
+  Future<void> _start() async {
+    if (_disposed || _stopping != null) throw const DebugCancelledError();
     final Process process;
     try {
       process = await Process.start(
@@ -64,6 +70,9 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
       rethrow;
     }
     _process = process;
+    unawaited(process.stdin.done.catchError((Object error) {
+      if (!_disposed && _stopping == null) fireError(error);
+    }));
     final reader = DapMessageReader(
       onMessage: acceptMessage,
       onError: fireError,
@@ -80,6 +89,11 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
         }
       }),
     );
+    if (_disposed || _stopping != null) {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
+      throw const DebugCancelledError();
+    }
   }
 
   @override
@@ -94,27 +108,32 @@ final class StdioDebugAdapterTransport extends EmitterDebugAdapterTransport {
   }
 
   @override
-  Future<void> stop() async {
+  Future<void> stop() => _stopping ??= _stop();
+
+  Future<void> _stop() async {
+    try {
+      await _starting;
+    } on Object {
+      // start() reports a failed or cancelled spawn.
+    }
     final process = _process;
     if (process == null) return;
+    // A full pipe can block close, so the exit deadline covers stdin too.
+    process.stdin.close().ignore();
     try {
-      await process.stdin.close();
-    } on Object {
-      // Gone already.
+      await process.exitCode.timeout(const Duration(seconds: 2));
+    } on TimeoutException {
+      process.kill(ProcessSignal.sigkill);
+      await process.exitCode;
     }
-    // Give it a moment to exit on its own (after `disconnect`).
-    final exited = await process.exitCode.timeout(
-      const Duration(seconds: 2),
-      onTimeout: () => -1,
-    );
-    if (exited == -1) process.kill();
   }
 
   @override
   void dispose() {
+    _disposed = true;
     unawaited(_stdout?.cancel());
     unawaited(_stderr?.cancel());
-    _process?.kill();
+    _process?.kill(ProcessSignal.sigkill);
     _process = null;
     super.dispose();
   }
@@ -127,10 +146,21 @@ final class SocketDebugAdapterTransport extends EmitterDebugAdapterTransport {
   final String host;
   final int port;
   Socket? _socket;
+  bool _stopped = false;
 
   @override
   Future<void> start() async {
-    final socket = await Socket.connect(host, port);
+    if (_stopped) throw const DebugCancelledError();
+    final socket = await Socket.connect(host, port, timeout: const Duration(seconds: 10));
+    // A peer can reset the write side after disconnect, independently of
+    // the read stream and even after the session has been disposed.
+    unawaited(socket.done.then<void>((_) {}, onError: (Object error) {
+      if (!_stopped && identical(_socket, socket)) fireError(error);
+    }));
+    if (_stopped) {
+      socket.destroy();
+      throw const DebugCancelledError();
+    }
     _socket = socket;
     final reader = DapMessageReader(
       onMessage: acceptMessage,
@@ -159,14 +189,19 @@ final class SocketDebugAdapterTransport extends EmitterDebugAdapterTransport {
 
   @override
   Future<void> stop() async {
+    _stopped = true;
     final socket = _socket;
     _socket = null;
-    await socket?.close();
-    socket?.destroy();
+    try {
+      await socket?.close().timeout(const Duration(seconds: 2));
+    } finally {
+      socket?.destroy();
+    }
   }
 
   @override
   void dispose() {
+    _stopped = true;
     _socket?.destroy();
     _socket = null;
     super.dispose();

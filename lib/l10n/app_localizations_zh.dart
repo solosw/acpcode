@@ -524,6 +524,54 @@ class AppLocalizationsZh extends AppLocalizations {
   String get cmdCategoryView => '视图';
 
   @override
+  String get cmdCategoryDebug => '调试';
+
+  @override
+  String get cmdRunAndDebug => '运行和调试';
+
+  @override
+  String get cmdDebugStart => '开始调试';
+
+  @override
+  String get cmdDebugStartFromConfig => '从配置开始调试';
+
+  @override
+  String get cmdDebugAddConfiguration => '添加配置…';
+
+  @override
+  String get cmdDebugOpenConfigFile => '打开 launch.json';
+
+  @override
+  String get cmdDebugRun => '运行但不调试';
+
+  @override
+  String get cmdToggleDebugConsole => '切换调试控制台';
+
+  @override
+  String get cmdDebugStop => '停止调试';
+
+  @override
+  String get cmdDebugRestart => '重新启动调试';
+
+  @override
+  String get cmdToggleBreakpoint => '切换断点';
+
+  @override
+  String get cmdDebugContinue => '继续';
+
+  @override
+  String get cmdDebugPause => '暂停';
+
+  @override
+  String get cmdDebugStepOver => '单步跳过';
+
+  @override
+  String get cmdDebugStepInto => '单步进入';
+
+  @override
+  String get cmdDebugStepOut => '单步跳出';
+
+  @override
   String get cmdCategoryTerminal => '终端';
 
   @override

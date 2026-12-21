@@ -419,13 +419,38 @@ class LspManager extends ChangeNotifier
     );
     final doc = _Document(path, _uriOf(path), language, text, version);
     _documents[path] = doc;
-    for (final id in language?.servers ?? const <String>[]) {
+    if (language == null) {
+      _notify();
+      return;
+    }
+    final servers = serversFor(language);
+    if (servers is Future<List<String>>) {
+      doc.attaching.add(
+        servers.then((ids) {
+          if (_shutDown || !identical(_documents[path], doc)) return;
+          _attachServers(doc, language, ids);
+          _notify();
+        }),
+      );
+    } else {
+      _attachServers(doc, language, servers);
+    }
+    _notify();
+  }
+
+  /// Server selections that depend on the host's installed tools may be async.
+  @protected
+  FutureOr<List<String>> serversFor(LspLanguage language) => language.servers;
+
+  void _attachServers(_Document doc, LspLanguage language, List<String> ids) {
+    final path = doc.path;
+    for (final id in ids) {
       final definition = catalog.server(id);
       if (definition == null) {
         doc.entries.add((id, null));
         continue;
       }
-      final folder = _workspaceFolder(path, definition, language!);
+      final folder = _workspaceFolder(path, definition, language);
       if (folder is Future<String?>) {
         // Its markers looked for on another machine: matched once found.
         doc.attaching.add(
@@ -439,7 +464,6 @@ class LspManager extends ChangeNotifier
         _attach(doc, id, definition, folder);
       }
     }
-    _notify();
   }
 
   /// Has [doc] served by [definition]'s server for [folder] (none for
@@ -508,6 +532,53 @@ class LspManager extends ChangeNotifier
     _notify();
   }
 
+  /// Debug sessions share the attached project's Eclipse workspace and JVM.
+  @protected
+  Future<LspClient?> attachedJdtClient(
+    String path, {
+    LspClient? restart,
+  }) async {
+    final doc = _documents[_normalize(path)];
+    if (doc == null || doc.virtualSource != null) return null;
+    await Future.wait(doc.attaching);
+    if (_shutDown || !identical(_documents[doc.path], doc)) return null;
+    final server = doc.servers
+        .where((s) => isJdtLanguageServer(s.definition))
+        .firstOrNull;
+    if (server == null) return null;
+    // JDT LS reads debug bundles only at initialization. Stop just this JVM
+    // before reopening its workspace, retaining all unsaved documents.
+    if (restart != null && identical(server.client, restart)) {
+      await _stop(server, state: LanguageServerState.restarting);
+      if (_shutDown || server.state != LanguageServerState.restarting) {
+        return null;
+      }
+      server.state = LanguageServerState.idle;
+      if (server.documents.isEmpty) return null;
+    }
+    final client = await _ensure(server);
+    return !_shutDown && identical(_documents[doc.path], doc) ? client : null;
+  }
+
+  /// Discard processes whose toolchain or permissions may have changed. The
+  /// next catalog match creates fresh servers for the current documents.
+  @protected
+  void invalidateServers(Set<String> ids) {
+    _servers.removeWhere((_, server) {
+      if (!ids.contains(server.id.split('#').first)) return false;
+      server
+        ..generation += 1
+        ..idleTimer?.cancel()
+        ..retryTimer?.cancel()
+        ..documents.clear();
+      server.client?.kill();
+      server.client = null;
+      _clearDiagnostics(server);
+      return true;
+    });
+    _updateWatching();
+  }
+
   /// Matches the open documents to servers again, after [catalog] changed
   /// (it finished loading, or the user's settings were edited).
   void reloadCatalog() {
@@ -518,6 +589,10 @@ class LspManager extends ChangeNotifier
       openDocument(doc.path, doc.text, version: doc.version);
     }
   }
+
+  @protected
+  List<String> languageRootMarkers(LspLanguage language) =>
+      language.rootMarkers;
 
   /// The workspace folder of [path] for [definition]; later where the
   /// markers are looked for on another machine.
@@ -535,7 +610,7 @@ class LspManager extends ChangeNotifier
   ) {
     final markers = definition.rootMarkers.isNotEmpty
         ? definition.rootMarkers
-        : language.rootMarkers;
+        : languageRootMarkers(language);
     final inside = _paths.isWithin(root, path);
     if (markers.isNotEmpty) {
       final outermost = inside && markers.any(_moduleBuildMarkers.contains);
@@ -650,14 +725,13 @@ class LspManager extends ChangeNotifier
     switch (server.state) {
       case LanguageServerState.running:
         return Future.value(server.client);
-      case LanguageServerState.starting:
+      case LanguageServerState.starting || LanguageServerState.installing:
         return server.starting ?? Future.value();
       case LanguageServerState.idle || LanguageServerState.stopped:
         return server.starting = _start(server);
       case LanguageServerState.restarting ||
           LanguageServerState.failed ||
-          LanguageServerState.missing ||
-          LanguageServerState.installing:
+          LanguageServerState.missing:
         return Future.value();
     }
   }
@@ -668,6 +742,7 @@ class LspManager extends ChangeNotifier
     server
       ..idleTimer?.cancel()
       ..state = LanguageServerState.starting
+      ..missingRuntime = null
       ..retryAt = null
       ..statusProgress = null
       ..runtimeError = null
@@ -678,8 +753,34 @@ class LspManager extends ChangeNotifier
     _notify();
     LspClient? client;
     try {
-      final location = await provider.locate(server.definition);
+      final configured = await configureServer(server.definition, server.root);
       if (stale()) return null;
+      var location = await provider.locate(configured);
+      if (stale()) return null;
+      final environment = await prepareServer(configured, location, (message) {
+        if (stale()) return;
+        server
+          ..state = LanguageServerState.installing
+          ..message = message;
+        _notify();
+      });
+      if (stale()) return null;
+      if (server.state == LanguageServerState.installing) {
+        server
+          ..state = LanguageServerState.starting
+          ..message = null;
+        if (server.documents.isEmpty) {
+          server.state = LanguageServerState.idle;
+          _notify();
+          return null;
+        }
+        if (location is LspServerMissing) {
+          location = await provider.locate(configured);
+          if (stale()) return null;
+          if (location is LspServerFound) _restartPartners([server]);
+        }
+        _notify();
+      }
       final String executable;
       switch (location) {
         case LspServerMissing(:final package, :final missingRuntime):
@@ -693,15 +794,15 @@ class LspManager extends ChangeNotifier
         case LspServerFound():
           executable = location.executable;
       }
-      final definition = await _launchDefinition(server);
+      final definition = await _launchDefinition(server, configured);
       if (stale()) return null;
       final process = await _startProcess(
         LspLaunch(
           serverId: server.id,
           executable: executable,
-          arguments: server.definition.args,
+          arguments: definition.args,
           workingDirectory: server.root,
-          environment: server.definition.environment,
+          environment: {...environment, ...definition.environment},
         ),
       );
       if (stale()) {
@@ -786,6 +887,21 @@ class LspManager extends ChangeNotifier
     return tail.isEmpty ? reason : '$reason\n$tail';
   }
 
+  /// Only desktop workspaces provision tools. Discovery probes never install.
+  @protected
+  Future<Map<String, String>> prepareServer(
+    LspServerDefinition definition,
+    LspServerLocation location,
+    void Function(String message) installing,
+  ) async => const {};
+
+  /// Resolve host-specific toolchain settings before looking up the executable.
+  @protected
+  Future<LspServerDefinition> configureServer(
+    LspServerDefinition definition,
+    String folder,
+  ) async => definition;
+
   // Vue (see vue_language_tools.dart).
 
   /// How long a `tsserver/request` may take: the first loads the whole
@@ -794,8 +910,10 @@ class LspManager extends ChangeNotifier
 
   /// What [server] starts with: a TypeScript server with Vue's tsserver
   /// plugin, when there is one to load.
-  Future<LspServerDefinition> _launchDefinition(_Server server) async {
-    final definition = server.definition;
+  Future<LspServerDefinition> _launchDefinition(
+    _Server server,
+    LspServerDefinition definition,
+  ) async {
     if (!isTypeScriptServer(definition)) return definition;
     final location = await _vuePluginLocation(server.root);
     return location == null
@@ -807,6 +925,10 @@ class LspManager extends ChangeNotifier
             languages: const ['vue'],
           );
   }
+
+  /// Hosts can require consent before loading plugins from the project.
+  @protected
+  bool trustProjectTools(String folder) => true;
 
   /// Where `@vue/typescript-plugin` loads from for a TypeScript server at
   /// [root]: beside the Vue language server `.vue` files use, so the two
@@ -828,6 +950,7 @@ class LspManager extends ChangeNotifier
           if (package != null) return package;
         }
       }
+      if (!trustProjectTools(root)) return null;
       return await projectVuePlugin(root, paths: _paths, exists: _pathExists);
     } on Object {
       return null;
@@ -1131,7 +1254,10 @@ class LspManager extends ChangeNotifier
         ..message = null;
       client?.kill();
       _clearDiagnostics(server);
-      if (server.state == LanguageServerState.installing) continue;
+      if (server.state == LanguageServerState.installing &&
+          _installs.containsKey(server.id)) {
+        continue;
+      }
       server.state = server.documents.isEmpty
           ? LanguageServerState.stopped
           : LanguageServerState.idle;

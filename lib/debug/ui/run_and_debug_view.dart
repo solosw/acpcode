@@ -13,13 +13,16 @@
 import 'dart:async';
 
 import '../../base/cancellation.dart' show CancellationTokenSource;
+
 import 'package:flutter/material.dart';
 
+import '../../ide/ide_button.dart';
 import '../../ide/ide_hover.dart';
 import '../../ide/ide_list.dart';
 import '../../ide/ide_menu.dart';
 import '../../theme/codicons.dart';
 import '../base/event.dart';
+import '../common/debug_model.dart' show errorMessage;
 import '../common/debug_types.dart';
 import '../service/debug_configuration_manager.dart';
 import '../service/debug_host.dart';
@@ -68,6 +71,15 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
     if (mounted) setState(() {});
   }
 
+  void _run(Future<void> action) {
+    final host = service.host;
+    unawaited(
+      action.catchError((Object error) {
+        if (error is! DebugCancelledError) host.showError(errorMessage(error));
+      }),
+    );
+  }
+
   /// Starts the selected configuration, or [config]/[name].
   Future<void> start({
     bool noDebug = false,
@@ -75,29 +87,45 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
     Json? config,
     Launch? launch,
   }) async {
+    await manager.ready;
+    if (!mounted) return;
     final selected = manager.selectedConfiguration;
-    launch ??= selected.launch;
-    final configOrName = config ?? (name ?? selected.name);
+    Object? configOrName =
+        config ?? name ?? manager.selectedDetected?.config ?? selected.name;
     if (configOrName == null ||
         (configOrName is String && configOrName.isEmpty)) {
-      // Nothing selected: pick a configuration, or create launch.json.
-      final picked = await _pickConfiguration();
-      if (picked == null) return;
-      await start(noDebug: noDebug, launch: picked.launch, name: picked.name);
-      return;
+      final editor = service.host.activeEditor;
+      if (editor != null && manager.getAllConfigurations().isEmpty) {
+        // Let the debugger for the active language supply its launch defaults.
+        launch = manager.getLaunch(
+          service.host.workspaceFolderOf(editor.uri)?.uri,
+        );
+        configOrName = <String, Object?>{};
+      } else {
+        final picked = await _pickConfiguration();
+        if (picked == null || !mounted) return;
+        launch = picked.launch;
+        configOrName = picked.name;
+      }
+    } else {
+      launch ??= selected.launch;
     }
-    await service.startDebugging(
-      launch,
-      configOrName,
-      options: DebugSessionOptions(noDebug: noDebug, startedByUser: true),
-    );
+    try {
+      await service.startDebugging(
+        launch,
+        configOrName,
+        options: DebugSessionOptions(noDebug: noDebug, startedByUser: true),
+      );
+    } catch (_) {
+      // startDebugging reports launch errors to the host before rethrowing.
+    }
   }
 
   /// The configuration picker of the dropdown.
   Future<LaunchConfigurationEntry?> _pickConfiguration() async {
     final all = manager.getAllConfigurations();
     if (all.isEmpty) {
-      await openConfigFile();
+      service.host.showError(DebugStrings.of(context).welcomeNoEntry);
       return null;
     }
     final picked = await service.host.pick<LaunchConfigurationEntry>([
@@ -132,22 +160,43 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
       anchor: anchor,
       alignRight: true,
       entries: ideMenuGroups([
+        if (manager.discover != null)
+          [
+            if (manager.selectedDetected != null)
+              IdeMenuAction(
+                s.saveDetected,
+                onSelected: () => _run(_saveDetected()),
+              ),
+            IdeMenuAction(
+              s.refreshDetected,
+              onSelected: () => _run(manager.refreshDetected()),
+            ),
+          ],
         [
           IdeMenuAction(
             s.addConfiguration,
-            onSelected: () => unawaited(_addConfiguration()),
+            onSelected: () => _run(_addConfiguration()),
           ),
           IdeMenuAction(
             s.openLaunchJson,
-            onSelected: () => unawaited(openConfigFile()),
+            onSelected: () => _run(openConfigFile()),
           ),
           IdeMenuAction(
             s.selectDebugger,
-            onSelected: () => unawaited(_createLaunchJson()),
+            onSelected: () => _run(_createLaunchJson()),
           ),
         ],
       ]),
     );
+  }
+
+  Future<void> _saveDetected() async {
+    final launch = manager.selectedDetected?.launch;
+    if (launch == null) return;
+    await manager.saveDetected();
+    if (mounted) {
+      await service.host.openEditor(launch.uri, preserveFocus: false);
+    }
   }
 
   /// "Add Configuration": a debugger, then its initial configurations.
@@ -216,21 +265,7 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
   }
 
   /// Runs the active file without debugging (`workbench.action.debug.run`).
-  Future<void> runWithoutDebugging() async {
-    final selected = manager.selectedConfiguration;
-    if (selected.name != null && selected.launch != null) {
-      await start(noDebug: true);
-      return;
-    }
-    final debugger = await _pickDebugger();
-    if (debugger == null) return;
-    await service.startDebugging(null, {
-      'type': debugger.type,
-      'request': 'launch',
-      'name': debugger.label,
-      'noDebug': true,
-    }, options: const DebugSessionOptions(noDebug: true, startedByUser: true));
-  }
+  Future<void> runWithoutDebugging() => start(noDebug: true);
 
   @override
   Widget build(BuildContext context) {
@@ -241,23 +276,21 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
     return Column(
       children: [
         _ConfigRow(
-          label: selected.name ?? s.noConfigurations,
+          label: manager.selectedDetected == null
+              ? selected.name ?? s.noConfigurations
+              : '${s.detected} · ${selected.name}',
           enabled: configurations.isNotEmpty,
-          onTap: (anchor) => unawaited(_showConfigMenu(anchor)),
-          onStart: debugStartDisabled(service)
-              ? null
-              : () => unawaited(start()),
-          onGear: (anchor) => unawaited(showGearMenu(anchor)),
+          onTap: (anchor) => _run(_showConfigMenu(anchor)),
+          onStart: debugStartDisabled(service) ? null : () => _run(start()),
+          onGear: (anchor) => _run(showGearMenu(anchor)),
         ),
-        if (selected.name != null)
+        if (selected.name != null || service.host.activeEditor != null)
           _StartRow(
             s: s,
-            onStart: debugStartDisabled(service)
-                ? null
-                : () => unawaited(start()),
+            onStart: debugStartDisabled(service) ? null : () => _run(start()),
             onRun: debugStartDisabled(service)
                 ? null
-                : () => unawaited(runWithoutDebugging()),
+                : () => _run(runWithoutDebugging()),
           ),
         if (configurations.isEmpty &&
             service.debugUx == 'simple' &&
@@ -266,31 +299,56 @@ class RunAndDebugViewState extends State<RunAndDebugView> {
             s: s,
             hasFolder: service.host.workspaceFolders.isNotEmpty,
             hasLaunch: hasLaunch,
-            onCreate: () => unawaited(_createLaunchJson()),
+            onCreate: () => _run(_createLaunchJson()),
           ),
       ],
     );
   }
 
   Future<void> _showConfigMenu(Rect anchor) async {
+    final s = DebugStrings.of(context);
     final all = manager.getAllConfigurations();
+    final selected = manager.selectedConfiguration;
+    final multiRoot = service.host.workspaceFolders.length > 1;
     await showIdeMenu(
       context,
       anchor: anchor,
       entries: [
-        for (final e in all)
+        for (final (index, e) in all.indexed) ...[
+          if (index > 0 && e.detected && !all[index - 1].detected)
+            const IdeMenuSeparator(),
           IdeMenuAction(
-            e.launch.hidden ? '${e.name}  (${e.launch.name})' : e.name,
-            checked:
-                e.name == manager.selectedConfiguration.name &&
-                e.launch == manager.selectedConfiguration.launch,
+            (e.detected ? '${s.detected} · ' : '') +
+                (multiRoot || e.launch.hidden
+                    ? '${e.name}  (${e.launch.name})'
+                    : e.name),
+            checked: e.name == selected.name && e.launch == selected.launch,
             onSelected: () =>
-                unawaited(manager.selectConfiguration(e.launch, name: e.name)),
+                _run(manager.selectConfiguration(e.launch, name: e.name)),
           ),
+        ],
         if (all.isNotEmpty) const IdeMenuSeparator(),
+        if (service.host.activeEditor case final editor?
+            when all.any((e) => e.detected))
+          IdeMenuAction(
+            s.debugCurrentFile,
+            onSelected: () => _run(
+              start(
+                config: <String, Object?>{},
+                launch: manager.getLaunch(
+                  service.host.workspaceFolderOf(editor.uri)?.uri,
+                ),
+              ),
+            ),
+          ),
+        if (manager.selectedDetected != null)
+          IdeMenuAction(
+            s.saveDetected,
+            onSelected: () => _run(_saveDetected()),
+          ),
         IdeMenuAction(
-          DebugStrings.of(context).addConfiguration,
-          onSelected: () => unawaited(_addConfiguration()),
+          s.addConfiguration,
+          onSelected: () => _run(_addConfiguration()),
         ),
       ],
     );
@@ -400,18 +458,15 @@ class _StartRow extends StatelessWidget {
     padding: const EdgeInsets.fromLTRB(12, 12, 12, 4),
     child: Row(
       children: [
-        Icon(
-          Codicons.debugStart,
-          size: 16,
-          color: debugColor('debugIcon.startForeground'),
-        ),
-        const SizedBox(width: 6),
         Expanded(
-          child: Text(
-            s.startDebugging,
-            style: TextStyle(fontSize: 13, color: debugIconLinkColor),
+          child: IdeButton(
+            icon: Codicons.debugStart,
+            label: s.startDebugging,
+            expand: true,
+            onPressed: onStart,
           ),
         ),
+        const SizedBox(width: 6),
         IdeHover(
           message: s.runWithoutDebugging,
           child: IdeActionButton(

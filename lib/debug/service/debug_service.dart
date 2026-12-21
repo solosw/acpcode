@@ -94,6 +94,7 @@ class DebugService extends ChangeNotifier {
   final DisposableStore _disposables = DisposableStore();
   final Map<DebugSession, DisposableStore> _sessionListeners = {};
   final Map<String, CancellationTokenSource> _sessionCancellationTokens = {};
+  final Set<CancellationTokenSource> _pendingStarts = {};
   final Set<DebugSession> _restartingSessions = {};
   final Set<String> _breakpointsToSendOnResourceSaved = {};
   late Map<String, ChosenEnvironment> _chosenEnvironments;
@@ -212,6 +213,9 @@ class DebugService extends ChangeNotifier {
     if (id != null) {
       _sessionCancellationTokens.remove(id)?.cancel();
     } else {
+      for (final pending in _pendingStarts) {
+        pending.cancel();
+      }
       for (final t in _sessionCancellationTokens.values) {
         t.cancel();
       }
@@ -247,20 +251,52 @@ class DebugService extends ChangeNotifier {
     DebugSessionOptions? options,
     bool? saveBeforeStart,
   }) async {
+    if (_disposed) return false;
+    // Stop All may arrive before configuration resolution assigns a session id.
+    final pending = CancellationTokenSource();
+    _pendingStarts.add(pending);
+    try {
+      return await Future.any([
+        _startDebugging(launch, configOrName, options, saveBeforeStart, pending),
+        pending.whenCancelled.then((_) => false),
+      ]);
+    } finally {
+      _pendingStarts.remove(pending);
+    }
+  }
+
+  Future<bool> _startDebugging(
+    Launch? launch,
+    Object? configOrName,
+    DebugSessionOptions? options,
+    bool? saveBeforeStart,
+    CancellationTokenSource pending,
+  ) async {
     saveBeforeStart ??= options?.parentSession == null;
-    final message = options?.noDebug == true
-        ? 'Running executes build tasks and program code from your workspace.'
-        : 'Debugging executes build tasks and program code from your workspace.';
-    if (!await host.requestWorkspaceTrust(message)) return false;
+    final message = switch ((host.locale, options?.noDebug == true)) {
+      ('zh', true) => '运行程序会执行以下工作区中的代码。是否信任这些目录并继续？',
+      ('zh', false) => '调试会执行以下工作区中的代码。是否信任这些目录并继续？',
+      (_, true) => 'Running executes code from your workspace. Trust these folders and continue?',
+      _ => 'Debugging executes code from your workspace. Trust these folders and continue?',
+    };
+    if (!await host.requestWorkspaceTrust(message) || pending.isCancellationRequested) return false;
 
     _startInitializingState(options);
     hasDebugged = true;
     try {
       await host.activateByEvent('onDebug');
+      if (pending.isCancellationRequested) return false;
       if (saveBeforeStart) await host.saveAll();
+      if (pending.isCancellationRequested) return false;
 
       Json? config;
       Json? compound;
+      final detected = configurationManager.selectedDetected;
+      if (detected != null && (launch == null || launch == detected.launch) &&
+          (configOrName == null || configOrName == detected.label)) {
+        launch = detected.launch;
+        configOrName = detected.config;
+      }
       configOrName ??= configurationManager.selectedConfiguration.name;
       if (configOrName is String && launch != null) {
         config = launch.getConfiguration(configOrName);
@@ -279,6 +315,7 @@ class DebugService extends ChangeNotifier {
         final preLaunchTask = compound['preLaunchTask'];
         if (preLaunchTask != null) {
           final taskResult = await host.runTask(launch?.workspace, preLaunchTask);
+          if (pending.isCancellationRequested) return false;
           if (taskResult == TaskRunResult.failure) {
             _endInitializingState();
             return false;
@@ -325,6 +362,7 @@ class DebugService extends ChangeNotifier {
               return _createSession(launchForName, launchForName?.getConfiguration(name), options);
             }(),
         ]);
+        if (pending.isCancellationRequested) return false;
         final result = values.every((v) => v);
         _endInitializingState();
         return result;
@@ -339,9 +377,11 @@ class DebugService extends ChangeNotifier {
       }
 
       final result = await _createSession(launch, config, options);
+      if (pending.isCancellationRequested) return false;
       _endInitializingState();
       return result;
     } on Object catch (e) {
+      if (pending.isCancellationRequested) return false;
       host.showError(errorMessage(e));
       _endInitializingState();
       rethrow;
@@ -351,6 +391,20 @@ class DebugService extends ChangeNotifier {
   /// The debugger for the type, providers' resolution, variables and the
   /// pre-launch task (`createSession`).
   Future<bool> _createSession(Launch? launch, Json? config, DebugSessionOptions? options) async {
+    final token = CancellationTokenSource();
+    final id = generateUuid();
+    _sessionCancellationTokens[id] = token;
+    try {
+      return await _resolveSession(launch, config, options, token, id);
+    } finally {
+      if (model.getSession(id) == null) _cancelTokens(id);
+    }
+  }
+
+  Future<bool> _resolveSession(
+    Launch? launch, Json? config, DebugSessionOptions? options,
+    CancellationTokenSource initCancellationToken, String sessionId,
+  ) async {
     String? type;
     if (config != null) {
       config = cloneJson(config);
@@ -398,16 +452,14 @@ class DebugService extends ChangeNotifier {
       }
     }
 
-    final initCancellationToken = CancellationTokenSource();
-    final sessionId = generateUuid();
-    _sessionCancellationTokens[sessionId] = initCancellationToken;
-
+    if (initCancellationToken.isCancellationRequested) return false;
     final configByProviders = await configurationManager.resolveConfigurationByProviders(
       launch?.workspace?.uri,
       type,
       config,
       initCancellationToken.token,
     );
+    if (initCancellationToken.isCancellationRequested) return false;
     if (configByProviders is Json && configByProviders['type'] != null) {
       try {
         var resolvedConfig = await _substituteVariables(launch, configByProviders);
@@ -423,8 +475,9 @@ class DebugService extends ChangeNotifier {
           }
         }
 
+        if (initCancellationToken.isCancellationRequested) return false;
         final taskResult = await host.runTask(launch?.workspace, resolvedConfig['preLaunchTask']);
-        if (taskResult == TaskRunResult.failure) return false;
+        if (initCancellationToken.isCancellationRequested || taskResult == TaskRunResult.failure) return false;
 
         final cfg = await configurationManager.resolveDebugConfigurationWithSubstitutedVariables(
           launch?.workspace?.uri,
@@ -432,6 +485,7 @@ class DebugService extends ChangeNotifier {
           resolvedConfig,
           initCancellationToken.token,
         );
+        if (initCancellationToken.isCancellationRequested) return false;
         if (cfg is! Json) {
           if (launch != null &&
               type != null &&
@@ -483,6 +537,7 @@ class DebugService extends ChangeNotifier {
         }
         return result;
       } on Object catch (e) {
+        if (initCancellationToken.isCancellationRequested) return false;
         final message = errorMessage(e);
         if (message.isNotEmpty) {
           host.showError(message);
@@ -532,12 +587,20 @@ class DebugService extends ChangeNotifier {
         _findSameSession(configuration.resolved, root) != null &&
         configuration.resolved['suppressMultipleSessionWarning'] != true) {
       // Already running #127721.
-      if (!await _confirmConcurrentSession(session.getLabel())) return false;
+      if (!await _confirmConcurrentSession(session.getLabel())) {
+        session.dispose();
+        return false;
+      }
+    }
+    if (_disposed || !_sessionCancellationTokens.containsKey(sessionId)) {
+      session.dispose();
+      return false;
     }
 
     model.addSession(session);
     // Registered under its id: announced (not to extensions).
     _onWillNewSession.fire(session);
+    if (_disposed || session.state == DebugState.inactive) return false;
 
     final openDebug = settings().openDebug;
     if (configuration.resolved['noDebug'] != true &&
@@ -549,6 +612,7 @@ class DebugService extends ChangeNotifier {
 
     try {
       await _launchOrAttachToSession(session);
+      if (_disposed || session.state == DebugState.inactive) return false;
       final internalConsoleOptions =
           session.configuration.str('internalConsoleOptions') ?? settings().internalConsoleOptions;
       if (internalConsoleOptions == 'openOnSessionStart' ||
@@ -566,7 +630,7 @@ class DebugService extends ChangeNotifier {
       _onDidNewSession.fire(session);
       return true;
     } on Object catch (error) {
-      if (error is DebugCancelledError) return false;
+      if (_disposed || error is DebugCancelledError) return false;
       // The console, where an error may have been logged #5870.
       if (session.getReplElements().isNotEmpty) host.openRepl();
       if (session.configuration['request'] == 'attach' && session.configuration['__autoAttach'] == true) {
@@ -589,13 +653,15 @@ class DebugService extends ChangeNotifier {
     try {
       if (dbgr == null) throw StateError("Configured debug type '${session.configuration['type']}' is not supported.");
       await session.initialize(dbgr);
+      if (_disposed || session.raw == null) throw const DebugCancelledError();
       await session.launchOrAttach(session.configuration);
+      if (_disposed || session.raw == null) throw const DebugCancelledError();
       final focused = viewModel.focusedSession;
       if (forceFocus || focused == null || (session.parentSession == focused && session.compact)) {
         await focusStackFrame(null, session: session);
       }
     } on Object {
-      if (viewModel.focusedSession == session) await focusStackFrame(null);
+      if (!_disposed && viewModel.focusedSession == session) await focusStackFrame(null);
       rethrow;
     }
   }
@@ -641,6 +707,7 @@ class DebugService extends ChangeNotifier {
               host.showError(errorMessage(e));
             }
           }
+          if (_disposed) return;
           _endInitializingState();
           _cancelTokens(session.getId());
           _onDidEndSession.fire(DebugSessionEndEvent(session, restart: _restartingSessions.contains(session)));
@@ -666,6 +733,8 @@ class DebugService extends ChangeNotifier {
   /// Restarts [session]; [restartData] is the adapter's (`terminated`
   /// event's `restart`), for which no tasks run.
   Future<void> restartSession(DebugSession session, [Object? restartData]) async {
+    if (_disposed || session.isDisposed) return;
+    final connection = session.raw;
     if (session.saveBeforeRestart) await host.saveAll();
     final isAutoRestart = restartData != null;
 
@@ -720,6 +789,7 @@ class DebugService extends ChangeNotifier {
     session.configuration['__restart'] = restartData;
 
     Future<void> doRestart(Future<bool> Function() fn) async {
+      if (_disposed || session.isDisposed || session.raw != connection || connection?.isInShutdown == true) return;
       _restartingSessions.add(session);
       var didRestart = false;
       try {
@@ -756,8 +826,9 @@ class DebugService extends ChangeNotifier {
         await session.terminate(true);
       }
       await Future<void>.delayed(const Duration(milliseconds: 300));
+      if (_disposed || !_restartingSessions.contains(session)) return false;
       final taskResult = await runTasks();
-      if (taskResult != TaskRunResult.success) return false;
+      if (_disposed || !_restartingSessions.contains(session) || taskResult != TaskRunResult.success) return false;
       if (finalResolved == null) return false;
       await _launchOrAttachToSession(session, forceFocus: shouldFocus);
       _onDidNewSession.fire(session);
@@ -767,17 +838,22 @@ class DebugService extends ChangeNotifier {
 
   /// Stops [session], else every session.
   Future<void> stopSession(DebugSession? session, {bool disconnect = false, bool suspend = false}) async {
+    if (_disposed) return;
     if (session != null) {
+      _restartingSessions.remove(session);
+      _cancelTokens(session.getId());
       return disconnect ? session.disconnect(suspend: suspend) : session.terminate();
     }
+    _restartingSessions.clear();
     final sessions = model.getSessions();
-    if (sessions.isEmpty) {
-      host.cancelTasks();
-      _endInitializingState();
-      _cancelTokens(null);
-    }
+    if (_initializing || sessions.isEmpty) host.cancelTasks();
+    _endInitializingState();
+    _cancelTokens(null);
     await Future.wait([
-      for (final s in sessions) disconnect ? s.disconnect(suspend: suspend) : s.terminate(),
+      for (final s in sessions)
+        disconnect || s.configuration['request'] == 'attach'
+            ? s.disconnect(suspend: suspend)
+            : s.terminate(),
     ]);
   }
 

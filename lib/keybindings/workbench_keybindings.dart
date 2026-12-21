@@ -56,6 +56,69 @@ import 'package:bao_editor/monaco/flutter/keybinding_entry.dart';
 
 /// The workbench's further commands, for the catalog.
 final List<CommandInfo> workbenchExtraCommands = [
+  const CommandInfo('workbench.view.debug', 'Run and Debug', category: 'View'),
+  const CommandInfo('debug.start', 'Start Debugging', category: 'Debug'),
+  const CommandInfo(
+    'debug.startFromConfig',
+    'Start Debugging from Configuration',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'debug.addConfiguration',
+    'Add Configuration...',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'debug.openConfigFile',
+    'Open launch.json',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.run',
+    'Run Without Debugging',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.toggleRepl',
+    'Toggle Debug Console',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.stop',
+    'Stop Debugging',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.restart',
+    'Restart Debugging',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'editor.debug.action.toggleBreakpoint',
+    'Toggle Breakpoint',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.continue',
+    'Continue',
+    category: 'Debug',
+  ),
+  const CommandInfo('workbench.action.debug.pause', 'Pause', category: 'Debug'),
+  const CommandInfo(
+    'workbench.action.debug.stepOver',
+    'Step Over',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.stepInto',
+    'Step Into',
+    category: 'Debug',
+  ),
+  const CommandInfo(
+    'workbench.action.debug.stepOut',
+    'Step Out',
+    category: 'Debug',
+  ),
   // The quick input's (quickInputActions.ts, quickAccessActions.ts): not in
   // the palette.
   const CommandInfo('quickInput.next', 'Focus Next', category: _quickInput),
@@ -1218,7 +1281,7 @@ const Set<String> workbenchContextKeys = {
   'auxiliaryBarVisible',
   'auxiliaryBarFocus',
   'focusedView',
-  // Upstream's debugger's, never set here.
+  'debugState',
   'inDebugMode',
   'inDebugRepl',
   // The Search view's (search/common/constants.ts `SearchContext`).

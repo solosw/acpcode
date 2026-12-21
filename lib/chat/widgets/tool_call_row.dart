@@ -5,6 +5,8 @@ import 'package:flutter_svg/flutter_svg.dart';
 
 import '../../icons/site_icons.dart';
 import '../../l10n/l10n.dart';
+import '../../scheduled/schedule_label.dart';
+import '../../scheduled/scheduled_task.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/theme_optical_widgets.dart';
 import '../../theme/theme_surface_style.dart';
@@ -372,6 +374,7 @@ class ToolCallRow extends StatelessWidget {
         'send_input' => taskInputIcon,
         _ => backgroundTaskIcon,
       },
+      'scheduled_task_create' => scheduleCronIcon,
       'Schedule' =>
         (input['cron'] is String && (input['cron'] as String).trim().isNotEmpty)
             ? scheduleCronIcon
@@ -696,6 +699,28 @@ final _taskLine = RegExp(r'^#\S+ \[(\w+)\] (.+)$');
           _ => running ? s.toolManagingTask : s.toolManagedTask,
         },
         object: target,
+      );
+    case 'scheduled_task_create':
+      final raw = input['schedule'];
+      final cron = switch (raw) {
+        {'type': 'cron', 'expression': final String value} => value.trim(),
+        _ => null,
+      };
+      final schedule = cron == null ? TaskSchedule.fromJson(raw) : null;
+      return (
+        verb: switch (status) {
+          ToolStatus.running =>
+            cron == null ? s.toolScheduling : s.toolSchedulingCron,
+          ToolStatus.succeeded =>
+            cron == null ? s.toolScheduled : s.toolScheduledCron,
+          ToolStatus.failed => s.sidePanelTaskFailed,
+          ToolStatus.denied => s.ustatCallCancelled,
+        },
+        object: [
+          if (target.isNotEmpty) target,
+          if (cron != null && cron.isNotEmpty) cron,
+          if (schedule != null) scheduleLabel(schedule, s),
+        ].join(' · '),
       );
     case 'Schedule':
       final cron = (input['cron'] as String?)?.trim();

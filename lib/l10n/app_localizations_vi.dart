@@ -552,6 +552,54 @@ class AppLocalizationsVi extends AppLocalizations {
   String get cmdCategoryView => 'Xem';
 
   @override
+  String get cmdCategoryDebug => 'Gỡ lỗi';
+
+  @override
+  String get cmdRunAndDebug => 'Chạy và gỡ lỗi';
+
+  @override
+  String get cmdDebugStart => 'Bắt đầu gỡ lỗi';
+
+  @override
+  String get cmdDebugStartFromConfig => 'Bắt đầu gỡ lỗi theo cấu hình';
+
+  @override
+  String get cmdDebugAddConfiguration => 'Thêm cấu hình…';
+
+  @override
+  String get cmdDebugOpenConfigFile => 'Mở launch.json';
+
+  @override
+  String get cmdDebugRun => 'Chạy không gỡ lỗi';
+
+  @override
+  String get cmdToggleDebugConsole => 'Bật/tắt bảng điều khiển gỡ lỗi';
+
+  @override
+  String get cmdDebugStop => 'Dừng gỡ lỗi';
+
+  @override
+  String get cmdDebugRestart => 'Khởi động lại phiên gỡ lỗi';
+
+  @override
+  String get cmdToggleBreakpoint => 'Bật/tắt điểm dừng';
+
+  @override
+  String get cmdDebugContinue => 'Tiếp tục';
+
+  @override
+  String get cmdDebugPause => 'Tạm dừng';
+
+  @override
+  String get cmdDebugStepOver => 'Bước qua';
+
+  @override
+  String get cmdDebugStepInto => 'Bước vào';
+
+  @override
+  String get cmdDebugStepOut => 'Bước ra';
+
+  @override
   String get cmdCategoryTerminal => 'Terminal';
 
   @override

@@ -134,7 +134,9 @@ final class MemoryLaunchFileStore implements LaunchFileStore {
 
 /// A named configuration or compound and where it is.
 final class LaunchConfigurationEntry {
-  const LaunchConfigurationEntry({required this.launch, required this.name, this.presentation});
+  const LaunchConfigurationEntry({required this.launch, required this.name, this.presentation, this.detected = false});
+
+  final bool detected;
 
   final Launch launch;
   final String name;
@@ -371,8 +373,15 @@ class FolderLaunch extends Launch {
     text ??= '{\n\t"version": "0.2.0",\n\t"configurations": []\n}\n';
     if (text.trim().isEmpty) text = '{}';
     final formatting = JsoncFormatting.detect(text);
-    final current = parseJsonc(text);
-    if (current is! Map || current['configurations'] is! List) {
+    final errors = <JsoncParseError>[];
+    final current = parseJsonc(text, errors: errors);
+    if (errors.isNotEmpty || current is! Map ||
+        (current.containsKey('configurations') && current['configurations'] is! List)) {
+      throw StateError(manager.host.locale == 'zh'
+          ? '请先修复 launch.json 的格式错误。'
+          : 'Fix the errors in launch.json before adding a configuration.');
+    }
+    if (current['configurations'] == null) {
       text = applyJsoncEdits(text, modifyJsonc(text, ['configurations'], <Object?>[], formatting: formatting));
     }
     final clean = Map<String, Object?>.of(configuration)..remove('__configurationTarget');
@@ -507,9 +516,73 @@ class ConfigurationManager extends ChangeNotifier {
     _notify();
   }
 
+  /// Discovery is optional and independent of the on-disk launch files.
+  Future<List<Json>> Function(DebugWorkspaceFolder)? discover;
+  Future<void> _ready = Future.value();
+  Future<void> get ready => _ready;
+  List<DynamicConfiguration> _detected = [];
+  DynamicConfiguration? _picked;
+  int _scan = 0;
+
+  List<DynamicConfiguration> get detected {
+    if (_detected.isEmpty) return const [];
+    final saved = <Launch, Set<String>>{};
+    for (final launch in _launches.whereType<FolderLaunch>()) {
+      final config = launch._getDeduplicatedConfig();
+      saved[launch] = {
+        for (final key in ['configurations', 'compounds'])
+          for (final entry in config?.objects(key) ?? const <Json>[]) entry['name']! as String,
+      };
+    }
+    return [for (final item in _detected) if (saved[item.launch]?.contains(item.label) == false) item];
+  }
+
+  DynamicConfiguration? get selectedDetected {
+    if (_picked != null || _selectedName != null) return _picked;
+    final items = detected;
+    return items.where((item) => item.launch == _selectedLaunch).firstOrNull ?? items.firstOrNull;
+  }
+
+  Future<void> refreshDetected() async {
+    final scan = discover;
+    if (scan == null || _disposed) return;
+    final generation = ++_scan;
+    final items = <DynamicConfiguration>[];
+    for (final launch in _launches.whereType<FolderLaunch>()) {
+      for (final config in await scan(launch.workspace)) {
+        items.add(DynamicConfiguration(label: config.str('name')!, launch: launch, config: config));
+      }
+      if (_disposed || generation != _scan) return;
+    }
+    _detected = items;
+    _picked = detected.where((item) => item.label == _picked?.label && item.launch == _picked?.launch).firstOrNull;
+    _onDidSelectConfiguration.fire(null);
+    _notify();
+  }
+
+  Future<void> saveDetected() async {
+    final item = selectedDetected;
+    if (item == null) return;
+    final launch = item.launch as FolderLaunch;
+    if (host.isDirty(launch.uri)) {
+      throw StateError(host.locale == 'zh'
+          ? '请先保存编辑器中修改过的 launch.json。'
+          : 'Save the open launch.json before adding a configuration.');
+    }
+    await launch.reload();
+    if (_disposed) return;
+    if (launch.getConfiguration(item.label) == null && launch.getCompound(item.label) == null) {
+      await launch.writeConfiguration(item.config);
+    }
+    if (!_disposed) await selectConfiguration(launch, name: item.label);
+  }
+
   /// Reads the folders' launch files and restores the selection.
-  Future<void> initialize() async {
+  Future<void> initialize() => _ready = _initialize();
+
+  Future<void> _initialize() async {
     await _initLaunches();
+    if (_disposed) return;
     final previousRoot = storage.get(DebugStorage.selectedRootKey);
     final previousType = storage.get(DebugStorage.selectedTypeKey);
     final previousName = storage.get(DebugStorage.selectedConfigNameKey);
@@ -523,11 +596,13 @@ class ConfigurationManager extends ChangeNotifier {
     } else if (_launches.isNotEmpty) {
       await selectConfiguration(null, name: previousName, dynamicType: dynamicConfig);
     }
+    await refreshDetected();
   }
 
   /// The folders or their launch files changed: reads them again.
   Future<void> reload() async {
     await _initLaunches();
+    if (_disposed) return;
     await selectConfiguration(null);
     _notify();
   }
@@ -555,12 +630,15 @@ class ConfigurationManager extends ChangeNotifier {
     return null;
   }
 
-  SelectedConfiguration get selectedConfiguration => SelectedConfiguration(
-    launch: _selectedLaunch,
-    name: _selectedName,
-    getConfig: _getSelectedConfig,
-    type: _selectedType,
-  );
+  SelectedConfiguration get selectedConfiguration {
+    final item = selectedDetected;
+    return SelectedConfiguration(
+      launch: item?.launch ?? _selectedLaunch,
+      name: item?.label ?? _selectedName,
+      getConfig: item == null ? _getSelectedConfig : () async => cloneJson(item.config),
+      type: item?.config.str('type') ?? _selectedType,
+    );
+  }
 
   bool get selectedIsDynamic => _selectedDynamic;
 
@@ -583,7 +661,10 @@ class ConfigurationManager extends ChangeNotifier {
         }
       }
     }
-    return getVisibleAndSorted(all, (e) => e.presentation);
+    return [
+      ...getVisibleAndSorted(all, (e) => e.presentation),
+      for (final item in detected) LaunchConfigurationEntry(launch: item.launch, name: item.label, detected: true),
+    ];
   }
 
   /// Selects a configuration; [launch] null picks the last active folder,
@@ -594,6 +675,16 @@ class ConfigurationManager extends ChangeNotifier {
     Json? config,
     String? dynamicType,
   }) async {
+    final wasDetected = _picked != null;
+    _picked = null;
+    if (name != null && launch != null && dynamicType == null && config == null) {
+      _picked = detected.where((item) => item.launch == launch && item.label == name).firstOrNull;
+      if (_picked != null) {
+        _onDidSelectConfiguration.fire(null);
+        _notify();
+        return;
+      }
+    }
     if (launch == null) {
       launch = getLaunch(host.lastActiveWorkspaceRoot);
       if (launch == null || launch.getConfigurationNames().isEmpty) {
@@ -676,7 +767,7 @@ class ConfigurationManager extends ChangeNotifier {
       storage.remove(DebugStorage.selectedTypeKey);
     }
 
-    if (_selectedLaunch != previousLaunch ||
+    if (wasDetected || _selectedLaunch != previousLaunch ||
         _selectedName != previousName ||
         previousDynamic != _selectedDynamic) {
       _onDidSelectConfiguration.fire(null);

@@ -186,6 +186,22 @@
   "@cmdCategoryView": {
     "description": "Command category."
   },
+  "cmdCategoryDebug": "Debug",
+  "cmdRunAndDebug": "Run and Debug",
+  "cmdDebugStart": "Start Debugging",
+  "cmdDebugStartFromConfig": "Start Debugging from Configuration",
+  "cmdDebugAddConfiguration": "Add Configuration...",
+  "cmdDebugOpenConfigFile": "Open launch.json",
+  "cmdDebugRun": "Run Without Debugging",
+  "cmdToggleDebugConsole": "Toggle Debug Console",
+  "cmdDebugStop": "Stop Debugging",
+  "cmdDebugRestart": "Restart Debugging",
+  "cmdToggleBreakpoint": "Toggle Breakpoint",
+  "cmdDebugContinue": "Continue",
+  "cmdDebugPause": "Pause",
+  "cmdDebugStepOver": "Step Over",
+  "cmdDebugStepInto": "Step Into",
+  "cmdDebugStepOut": "Step Out",
   "cmdCategoryTerminal": "Terminal",
   "@cmdCategoryTerminal": {
     "description": "Command category."

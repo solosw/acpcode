@@ -61,6 +61,14 @@ class BundledLspCatalog implements LspCatalog {
 
   LspLanguage? language(String id) => _languages[id]?.language;
 
+  /// Whether a language pack or user setting explicitly chose the servers.
+  bool hasServerOverride(String language) =>
+      _serverOverrides.contains(language);
+  Set<String> _serverOverrides = const {};
+
+  bool hasRootOverride(String language) => _rootOverrides.contains(language);
+  Set<String> _rootOverrides = const {};
+
   /// Every server id languages can name (not the derived ones).
   Iterable<String> get serverIds => _servers.keys;
 
@@ -96,6 +104,14 @@ class BundledLspCatalog implements LspCatalog {
       merge.problems.addAll(patch.problems);
       merge.overlay(name, index + 1, patch);
     }
+    _serverOverrides = {
+      for (final entry in merge.languages.values)
+        if (entry.serversOverridden) entry.id,
+    };
+    _rootOverrides = {
+      for (final entry in merge.languages.values)
+        if (entry.rootsOverridden) entry.id,
+    };
     final servers = merge.servers();
     final languages = <String, _Language>{};
     for (final entry in merge.languages.values) {
@@ -345,6 +361,8 @@ class _LanguageEntry {
   List<String> shebangs = const [];
   List<String> rootMarkers = const [];
   List<String> servers = const [];
+  bool serversOverridden = false;
+  bool rootsOverridden = false;
   String? firstLine;
 }
 
@@ -629,10 +647,12 @@ class _Merge {
     if (reader.serverRefs(json['servers'], '$where.servers')
         case final servers?) {
       entry.servers = servers;
+      entry.serversOverridden = true;
     }
     if (reader.strings(json['rootMarkers'], '$where.rootMarkers')
         case final markers?) {
       entry.rootMarkers = markers;
+      entry.rootsOverridden = true;
     }
     if (json.containsKey('languageId')) {
       entry.languageId = reader.string(json['languageId'], '$where.languageId');

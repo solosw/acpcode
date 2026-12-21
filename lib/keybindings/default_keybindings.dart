@@ -915,6 +915,68 @@ final List<KeybindingEntry> defaultKeybindings = List.unmodifiable([
       _editorSequenceEntry(id, bindings.$1, bindings.$2),
   ...editorExtraKeybindings,
   ...windowKeybindings,
+  // F11 steps into a stopped session before the window's full-screen rule.
+  const KeybindingEntry(
+    key: 'ctrl+shift+d',
+    mac: 'shift+cmd+d',
+    command: 'workbench.view.debug',
+  ),
+  const KeybindingEntry(
+    key: 'f5',
+    command: 'debug.start',
+    when: '!inDebugMode',
+  ),
+  const KeybindingEntry(
+    key: 'ctrl+f5',
+    command: 'workbench.action.debug.run',
+    when: '!inDebugMode',
+  ),
+  const KeybindingEntry(
+    key: 'ctrl+shift+y',
+    mac: 'shift+cmd+y',
+    command: 'workbench.action.toggleRepl',
+  ),
+  const KeybindingEntry(
+    key: 'shift+f5',
+    command: 'workbench.action.debug.stop',
+    when: 'inDebugMode',
+  ),
+  const KeybindingEntry(
+    key: 'ctrl+shift+f5',
+    mac: 'shift+cmd+f5',
+    command: 'workbench.action.debug.restart',
+    when: 'inDebugMode',
+  ),
+  const KeybindingEntry(
+    key: 'f9',
+    command: 'editor.debug.action.toggleBreakpoint',
+    when: 'editorTextFocus',
+  ),
+  const KeybindingEntry(
+    key: 'f5',
+    command: 'workbench.action.debug.continue',
+    when: 'debugState == stopped',
+  ),
+  const KeybindingEntry(
+    key: 'f6',
+    command: 'workbench.action.debug.pause',
+    when: 'debugState == running',
+  ),
+  const KeybindingEntry(
+    key: 'f10',
+    command: 'workbench.action.debug.stepOver',
+    when: 'debugState == stopped',
+  ),
+  const KeybindingEntry(
+    key: 'f11',
+    command: 'workbench.action.debug.stepInto',
+    when: 'debugState == stopped',
+  ),
+  const KeybindingEntry(
+    key: 'shift+f11',
+    command: 'workbench.action.debug.stepOut',
+    when: 'debugState == stopped',
+  ),
   ...chatExtraKeybindings,
 ]);
 

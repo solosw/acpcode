@@ -14,6 +14,7 @@ import '../../debug/ui/run_and_debug_view.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/data_dir.dart';
 import '../../settings/user_settings.dart';
+import '../file_service.dart';
 import '../ide_debug_host.dart';
 import '../ide_dialog.dart';
 import '../ide_layout.dart';
@@ -21,10 +22,7 @@ import '../ide_workspace.dart';
 import '../lsp_ui/problems_panel.dart' show IdePanelTab;
 import '../workbench/contributions.dart';
 import '../workbench/views.dart';
-
-/// Whether Run and Debug is offered: its activity bar item and its
-/// commands. Off until the debugger is ready to ship.
-const debugEntryShown = false;
+import 'terminal_view.dart';
 
 class DebugViewService extends ChangeNotifier {
   /// Over [given] (the window's [IdeWorkbench.debugService]), else one of
@@ -36,10 +34,12 @@ class DebugViewService extends ChangeNotifier {
     required this._layout,
     required this._selection,
     this.settings,
+    this.terminalView,
   });
 
   final WorkbenchHost host;
   final UserSettings? settings;
+  final TerminalViewService? terminalView;
   final DebugService? Function() _given;
   final IdeLayout Function() _layout;
 
@@ -52,7 +52,8 @@ class DebugViewService extends ChangeNotifier {
   DebugService? _listened;
 
   /// The debugger: the one given, else the workspace's.
-  DebugService? get service => _given() ?? _owned?.service;
+  DebugService? get service =>
+      _workspace?.files is IdeHostFiles ? null : _given() ?? _owned?.service;
 
   /// Run and Debug's view, which its commands act in.
   final runAndDebugKey = GlobalKey<RunAndDebugViewState>();
@@ -81,42 +82,52 @@ class DebugViewService extends ChangeNotifier {
   void attach(IdeWorkspace workspace) {
     _workspace = workspace;
     _follow();
-    if (_given() != null) return;
+    if (!workspace.hasFolder ||
+        workspace.files is IdeHostFiles ||
+        _given() != null) {
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       final context = host.context;
       if (context == null || !identical(_workspace, workspace)) return;
       final l10n = context.l10n;
-      final debug = await IdeDebug.open(
-        workspace: workspace,
-        userDirectory: DataDirectory.current.userDir,
-        settings: settings,
-        language: Localizations.localeOf(context).languageCode,
-        pick: (model) {
-          if (host.context != null) host.showQuickModel(model);
-        },
-        confirm: (message) async {
-          final context = host.context;
-          if (context == null) return false;
-          final pick = await showIdeDialog(
-            context,
-            message: message,
-            buttons: [l10n.commonOk],
-          );
-          return pick == 0;
-        },
-        selection: _selection,
-        reveal: (doc, range, {required focus}) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (host.context == null || !identical(workspace.active, doc)) {
-              return;
-            }
-            _layout().showEditor();
-            if (range != null) host.revealRange(range, select: true);
-            if (focus) host.focusEditor();
-          });
-          WidgetsBinding.instance.scheduleFrame();
-        },
-      );
+      final IdeDebug debug;
+      try {
+        debug = await IdeDebug.open(
+          workspace: workspace,
+          userDirectory: DataDirectory.current.userDir,
+          settings: settings,
+          language: Localizations.localeOf(context).languageCode,
+          pick: (model) {
+            if (host.context != null) host.showQuickModel(model);
+          },
+          confirm: (message) async {
+            final context = host.context;
+            if (context == null) return false;
+            final pick = await showIdeDialog(
+              context,
+              message: message,
+              buttons: [l10n.commonOk],
+            );
+            return pick == 0;
+          },
+          selection: _selection,
+          reveal: (doc, range, {required focus}) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (host.context == null || !identical(workspace.active, doc)) {
+                return;
+              }
+              _layout().showEditor();
+              if (range != null) host.revealRange(range, select: true);
+              if (focus) host.focusEditor();
+            });
+            WidgetsBinding.instance.scheduleFrame();
+          },
+        );
+      } catch (error) {
+        if (identical(_workspace, workspace)) host.report(error);
+        return;
+      }
       if (host.context == null ||
           !identical(_workspace, workspace) ||
           _given() != null ||
@@ -127,6 +138,14 @@ class DebugViewService extends ChangeNotifier {
       debug.host
         ..onOpenDebugView = (() => host.showView(IdeSideView.debug))
         ..onOpenRepl = (() => _layout().panel = IdePanelTab.debugConsole);
+      final terminals = terminalView?.terminals;
+      if (terminals != null) {
+        debug.host.createTerminal = (config) {
+          final terminal = terminals.create(config: config);
+          terminalView!.show();
+          return terminal;
+        };
+      }
       workspace.onSaved = debug.saved;
       _owned = debug;
       _follow();
@@ -146,11 +165,32 @@ class DebugViewService extends ChangeNotifier {
   /// [action] in Run and Debug's view, shown first.
   void runAndDebug(Future<void> Function(RunAndDebugViewState view) action) {
     host.showView(IdeSideView.debug);
+    final current = service;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (host.context == null) return;
+      if (host.context == null || !identical(current, service)) return;
       final view = runAndDebugKey.currentState;
-      if (view != null) unawaited(action(view));
+      if (view != null) unawaited(action(view).catchError(host.report));
     });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
+  /// F9 toggles all breakpoints on the caret's line, as the glyph margin does.
+  Future<void> toggleBreakpoint() async {
+    final debug = service;
+    final editor = debug?.host.activeEditor;
+    final line = editor?.lineNumber;
+    if (debug == null || editor == null || line == null) return;
+    final existing = debug.model.getBreakpoints(
+      uri: editor.uri,
+      lineNumber: line,
+    );
+    if (existing.isEmpty) {
+      await debug.addBreakpoints(editor.uri, [
+        BreakpointData(lineNumber: line),
+      ]);
+    } else {
+      await debug.removeBreakpoints([for (final bp in existing) bp.getId()]);
+    }
   }
 
   /// Toggle Debug Console: the panel on it, with the keyboard, or hidden.

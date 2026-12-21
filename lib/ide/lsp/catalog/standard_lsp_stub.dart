@@ -1,9 +1,16 @@
 import 'package:flutter/services.dart';
 
+import '../lsp_manager.dart';
 import '../lsp_server_definition.dart';
 import '../packs/language_packs.dart';
 import 'bundled_lsp_catalog.dart';
 import 'standard_lsp.dart';
+
+LspManager createManager(
+  String root,
+  LoadingLspCatalog catalog,
+  LspServerProvider provider,
+) => LspManager(root, catalog, provider);
 
 Future<StandardLsp> loadStandardLsp({AssetBundle? bundle}) async {
   final catalog = BundledLspCatalog(bundle: bundle);

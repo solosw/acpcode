@@ -19,6 +19,34 @@ Entries that do not validate are skipped and reported
 still applies. Packs are read when the catalog loads; `lsp.json` again each
 time it is saved, the open files matched to servers anew.
 
+## Automatic setup in local Fast IDE
+
+Opening a file installs missing bundled tools for Python (basedpyright or
+Pyright and Ruff), JavaScript and TypeScript, Vue, HTML, CSS, JSON, YAML,
+Bash, Go, Java, C/C++ and Rust. Fast IDE checks existing tools first.
+Only the supported built-in commands and packages can trigger downloads.
+The selected tools may require network access and significant disk space.
+A failed download can be retried from the language server status.
+
+Set `"autoInstallTools": false` in `User/lsp.json` to disable automatic
+installation of language servers, runtimes and debuggers. Remote workspaces
+keep their own installation workflow. On supported desktop platforms,
+missing Node.js with npm, Python 3, Go and JDK 21 are cached under
+`<data>/servers/.runtimes`. Debugging can install debugpy, js-debug, Delve
+and Microsoft java-debug under `<data>/servers/.debug` after workspace
+confirmation. These installations leave the project environment and the
+system PATH unchanged. Install project dependencies and native build tools
+separately.
+
+To use your own Java debugger, set the top-level `javaDebugJar` in `User/lsp.json` to
+the absolute path of a trusted Microsoft java-debug plugin JAR outside the
+workspace. JDT LS loads it as a bundle on startup. The path is never discovered
+from the project. Open a Java source file and wait for JDT LS to import the
+project before starting a Java launch or attach configuration. A launch can
+specify `mainClass` and `classPaths` explicitly. Otherwise Fast IDE asks JDT LS
+for the main class and runtime paths. Attach takes a numeric JDWP `port` and
+an optional `hostName` (default `localhost`).
+
 Preferences: Open Language Server Settings (JSON) opens `lsp.json`, made
 with commented-out examples where there is none. A server of your own for a
 language, e.g. rust-glancer in place of rust-analyzer:
@@ -29,6 +57,32 @@ language, e.g. rust-glancer in place of rust-analyzer:
   "languages": { "rust": { "servers": ["rust-glancer"] } }
 }
 ```
+
+## Local toolchains
+
+Fast IDE selects one installed Python language server per local workspace.
+It checks basedpyright and Pyright first, then the other bundled Python
+servers. Ruff remains available for linting and formatting. If no type
+checker is installed, automatic setup selects the preferred server.
+Set `languages.python.servers` to choose the list yourself.
+
+For Pyright and basedpyright, Fast IDE adds an existing `src/` directory and
+can read the virtual environment's `site-packages` without starting its
+interpreter. For C and C++, clangd uses the detected compilation database.
+
+To allow a local workspace to run its detected Python interpreter, load its
+TypeScript SDK and Vue plugin or start its Dart/Flutter SDK, add the exact path of
+the folder you opened to your user `lsp.json`. These tools can execute code
+as soon as a document opens. Only list workspaces whose code you trust.
+
+```json
+{
+  "trustedToolchainRoots": ["/Users/me/projects/api"]
+}
+```
+
+Use paths for the current operating system. Explicit server settings take
+precedence over detected values. SSH workspaces keep their host settings.
 
 ## `lsp.json`
 

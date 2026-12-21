@@ -451,6 +451,7 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     _debugView = _services.add(
       DebugViewService(
         host: _host,
+        terminalView: _terminalView,
         given: () => widget.debugService,
         layout: () => widget.workspace.layout,
         selection: () => switch (_editor?.selection) {

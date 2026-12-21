@@ -33,7 +33,12 @@ class ActivityBarPart extends StatelessWidget {
     final layout = services.get<LayoutService>();
     final scm = services.get<ScmService>();
     return ListenableBuilder(
-      listenable: Listenable.merge([layout, scm, KeybindingService.instance]),
+      listenable: Listenable.merge([
+        layout,
+        scm,
+        services.get<DebugViewService>(),
+        KeybindingService.instance,
+      ]),
       builder: (context, _) =>
           _bar(context, layout, scm, services.get<WorkbenchEnvironment>()),
     );
@@ -93,7 +98,7 @@ class ActivityBarPart extends StatelessWidget {
             (scm.count > 0 ? ' - ${l10n.wbPendingChanges(scm.count)}' : ''),
         badge: scm.count,
       ),
-      if (debugEntryShown)
+      if (WorkbenchScope.of(context).get<DebugViewService>().service != null)
         item(
           IdeSideView.debug,
           Codicons.debugAlt,

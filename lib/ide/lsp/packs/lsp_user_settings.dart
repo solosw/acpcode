@@ -23,16 +23,30 @@ class LspUserSettings implements LspCatalogOverlay {
   final String path;
   final LspFiles _files;
 
+  /// Only the user's settings can authorize project executables, never a pack.
+  Set<String> _trustedToolchainRoots = const {};
+  bool _autoInstall = true;
+  bool get autoInstall => _autoInstall;
+  String? _javaDebugJar;
+  String? get javaDebugJar => _javaDebugJar;
+
+  bool trustsToolchain(String root) =>
+      _trustedToolchainRoots.any((path) => p.equals(path, root));
+
   @override
   String get name => path;
 
   @override
   Future<LspCatalogPatch> read() async {
     final text = await _files.readString(path);
+    _autoInstall = true;
+    _javaDebugJar = null;
+    _trustedToolchainRoots = const {};
     if (text == null || text.trim().isEmpty) return const LspCatalogPatch();
     final errors = <JsoncParseError>[];
     final json = parseJsonc(text, errors: errors);
     if (errors.isNotEmpty) {
+      _autoInstall = false;
       return LspCatalogPatch(
         problems: [
           LspCatalogProblem(
@@ -42,6 +56,48 @@ class LspUserSettings implements LspCatalogOverlay {
         ],
       );
     }
-    return lspCatalogPatchFromJson(path, json);
+    final problems = <LspCatalogProblem>[];
+    if (json is! Map) {
+      _autoInstall = false;
+    } else if (json.containsKey('autoInstallTools')) {
+      final enabled = json.remove('autoInstallTools');
+      _autoInstall = enabled == true;
+      if (enabled is! bool) {
+        problems.add(
+          LspCatalogProblem(path, 'autoInstallTools must be a boolean'),
+        );
+      }
+    }
+    if (json is Map && json.containsKey('javaDebugJar')) {
+      final jar = json.remove('javaDebugJar');
+      if (jar is String && p.isAbsolute(jar) && p.extension(jar) == '.jar') {
+        _javaDebugJar = jar;
+      } else {
+        problems.add(
+          LspCatalogProblem(path, 'javaDebugJar must be an absolute .jar path'),
+        );
+      }
+    }
+    if (json is Map && json.containsKey('trustedToolchainRoots')) {
+      final roots = json.remove('trustedToolchainRoots');
+      if (roots is List &&
+          roots.every((root) => root is String && p.isAbsolute(root))) {
+        _trustedToolchainRoots = roots.cast<String>().toSet();
+      } else {
+        problems.add(
+          LspCatalogProblem(
+            path,
+            'trustedToolchainRoots must be a list of absolute paths',
+          ),
+        );
+      }
+    }
+    final patch = lspCatalogPatchFromJson(path, json);
+    if (problems.isEmpty) return patch;
+    return LspCatalogPatch(
+      languages: patch.languages,
+      servers: patch.servers,
+      problems: [...patch.problems, ...problems],
+    );
   }
 }

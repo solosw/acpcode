@@ -547,6 +547,54 @@ class AppLocalizationsEn extends AppLocalizations {
   String get cmdCategoryView => 'View';
 
   @override
+  String get cmdCategoryDebug => 'Debug';
+
+  @override
+  String get cmdRunAndDebug => 'Run and Debug';
+
+  @override
+  String get cmdDebugStart => 'Start Debugging';
+
+  @override
+  String get cmdDebugStartFromConfig => 'Start Debugging from Configuration';
+
+  @override
+  String get cmdDebugAddConfiguration => 'Add Configuration...';
+
+  @override
+  String get cmdDebugOpenConfigFile => 'Open launch.json';
+
+  @override
+  String get cmdDebugRun => 'Run Without Debugging';
+
+  @override
+  String get cmdToggleDebugConsole => 'Toggle Debug Console';
+
+  @override
+  String get cmdDebugStop => 'Stop Debugging';
+
+  @override
+  String get cmdDebugRestart => 'Restart Debugging';
+
+  @override
+  String get cmdToggleBreakpoint => 'Toggle Breakpoint';
+
+  @override
+  String get cmdDebugContinue => 'Continue';
+
+  @override
+  String get cmdDebugPause => 'Pause';
+
+  @override
+  String get cmdDebugStepOver => 'Step Over';
+
+  @override
+  String get cmdDebugStepInto => 'Step Into';
+
+  @override
+  String get cmdDebugStepOut => 'Step Out';
+
+  @override
   String get cmdCategoryTerminal => 'Terminal';
 
   @override

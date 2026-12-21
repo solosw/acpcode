@@ -1,7 +1,11 @@
 import 'dart:convert';
 
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/widgets/tool_call_row.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
+import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/scheduled/scheduled_tools.dart';
 import 'package:baocode/scheduled/task_scheduler.dart';
 import 'package:baocode/workspace/preference_store.dart';
@@ -63,6 +67,79 @@ void main() {
     }, ClaudeSdkCall(cwd: from));
     return answer['result'] as Map;
   }
+
+  test('chat shows task name and schedule without exposing the script', () {
+    final transcript = Transcript();
+    var seq = 0;
+    final translator = ClaudeTranslator(
+      emit: transcript.apply,
+      nextSeq: () => ++seq,
+    );
+    translator.translate({
+      'type': 'assistant',
+      'message': {
+        'id': 'm1',
+        'role': 'assistant',
+        'content': [
+          {
+            'type': 'tool_use',
+            'id': 't1',
+            'name': 'mcp__baocode__scheduled_task_create',
+            'input': {
+              'name': 'Report',
+              'script': 'run-report',
+              'schedule': {'type': 'cron', 'expression': '0 9 * * 1-5'},
+            },
+          },
+        ],
+      },
+    });
+    final step = transcript.itemAt(0) as ToolCallItem;
+    expect(step.kind, ToolKind.other);
+    expect(step.tool, ScheduledTools.name);
+    expect(step.label, isNull);
+    final running = localizedToolStep(
+      step.tool,
+      step.input,
+      step.target,
+      status: step.status,
+    );
+    expect(running, (verb: 'Scheduling cron', object: 'Report · 0 9 * * 1-5'));
+    final done = localizedToolStep(
+      step.tool,
+      step.input,
+      step.target,
+      status: ToolStatus.succeeded,
+    );
+    expect(done?.verb, 'Scheduled cron');
+    final failed = localizedToolStep(
+      step.tool,
+      step.input,
+      step.target,
+      status: ToolStatus.failed,
+    );
+    expect(failed?.verb, 'Failed');
+    expect(
+      localizedToolStep(
+        step.tool,
+        const {'schedule': calendar},
+        '',
+        status: ToolStatus.succeeded,
+      )?.object,
+      'Mon · 09:00',
+    );
+    expect(
+      localizedToolStep(
+        step.tool,
+        const {
+          'schedule': {'type': 'interval', 'minutes': 30},
+        },
+        '',
+        status: ToolStatus.succeeded,
+      )?.object,
+      'Every 30 minutes',
+    );
+  });
 
   test('creates and saves in calling project with default agent and no model override', () async {
     final result = await call(request);

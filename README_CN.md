@@ -64,6 +64,25 @@
 - **通知。** 智能体需要你的操作或完成任务时，会通过系统通知、声音和角标提醒。关闭窗口后，智能体可以继续在菜单栏或系统托盘中运行。
 - **自动更新。** 可选择后台自动更新、手动更新，或关闭更新。
 
+## Fast IDE 本地调试与语言服务
+
+打开本地工程，在左侧“运行和调试”下拉框中选择入口。已有配置优先，标有“自动识别”的配置可以直接运行。点击行号左侧或按 **F9** 设置断点，按 **F5** 启动或继续，**F10** 逐过程，**F11** 逐语句，**Shift+F5** 停止。首次启动会确认工程目录，调试会执行工程代码。没有识别到入口或已有配置时，F5 会尝试调试当前文件。
+
+Fast IDE 只读扫描根目录及 `apps`、`packages`、`services` 下的常见子项目，识别 Flutter/Dart、Python（含 Django 和 FastAPI）、Go、Node.js/TypeScript、Java 入口及 Rust、CMake 的常见构建产物。扫描不会执行项目脚本。要保存临时配置，选中入口后在齿轮菜单点击“将当前配置保存到 launch.json”，仅追加这一项到 `.vscode/launch.json`。新增入口或完成构建后可点击“重新扫描调试入口”。暂不执行 `preLaunchTask` 等任务。
+
+首次打开文件时，Fast IDE 会按需下载支持的语言服务器。确认调试目录后，首次调试也会自动准备缺少的调试器。支持的平台可自动补齐 Node.js 和 npm、Python 3、Go、JDK 21。工具缓存在 BaoCode 数据目录的 `servers/` 下，不改全局 PATH 或工程虚拟环境。首次下载需要联网。可在 `User/lsp.json` 设置 `"autoInstallTools": false` 关闭自动安装。
+
+| 语言 | 调试环境 |
+| --- | --- |
+| Python | 优先使用工程的 `.venv` 或 `venv`，缺少 debugpy 时使用独立副本。可用 `python` 指定解释器。 |
+| JavaScript / TypeScript | 自动准备 Node.js 和 js-debug。也可将 `BAOCODE_JS_DEBUG` 指向 vscode-js-debug 的 `src/dapDebugServer.js`。运行时需要支持所用的 TypeScript 语法。 |
+| Dart / Flutter | 对应 SDK，支持工程内的 FVM 和 `_test.dart` 测试文件。 |
+| Go | 自动准备 Go 和 Delve。也可用 `BAOCODE_DLV` 指定绝对路径。 |
+| C / C++ / Rust | `lldb-dap`（macOS 上通过 Xcode 调用）。请提供带调试信息的可执行文件路径。 |
+| Java | 自动准备 JDK、JDT LS 和 Microsoft java-debug 插件。首次调试会重新加载当前工程的 JDT LS。可用 `javaDebugJar` 指定插件。 |
+
+语言服务会识别 Python 依赖目录和 clangd 编译数据库。允许自动运行工程内的解释器或 SDK 前，请核实工程来源，再把打开的目录加入 `User/lsp.json` 的 `trustedToolchainRoots`。详见[语言服务设置](lib/ide/lsp/packs/README.md)。
+
 ## 速度
 
 BaoCode 是原生应用，直接通过 GPU 绘制界面。以下数据沿用上游 README，未针对本分支重新测量；实际表现取决于硬件、版本、所用智能体和使用场景。

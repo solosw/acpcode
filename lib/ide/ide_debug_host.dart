@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' show md5;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:path/path.dart' as p;
 
 import '../base/uri.dart' show VsUri;
@@ -20,12 +21,21 @@ import '../debug/service/debug_service.dart';
 import '../debug/session/debug_session.dart';
 import '../extensions/window/json_state_store.dart';
 import '../settings/user_settings.dart';
-import 'file_service.dart' show IdeFileService;
+import 'builtin_debuggers.dart';
+import 'debug_discovery.dart';
+import 'debug_tools.dart';
+import 'file_service.dart'
+    show
+        IdeFileService,
+        IdeHostFiles,
+        IdeFileExistsException,
+        IdeFileNotFoundException;
 import 'ide_notifications.dart';
 import 'ide_quick_input.dart';
 import 'ide_workspace.dart';
 import 'lsp/catalog/standard_lsp.dart';
 import 'lsp/lsp_protocol.dart';
+import 'terminal/terminal_instance.dart';
 
 /// The debug service's state (breakpoints, watches, the configuration
 /// chosen) in a workspace's `debug.json`.
@@ -47,7 +57,10 @@ final class IdeDebugStorage implements DebugStorageBackend {
 /// `launch.json` read and written through the workspace's files (a remote
 /// project's on its host).
 final class IdeLaunchFiles implements LaunchFileStore {
-  IdeLaunchFiles(this.files, {this.windows = false});
+  IdeLaunchFiles(this.files, {this.windows = false, this.workspace});
+
+  final IdeWorkspace? workspace;
+  final _baseline = <String, String>{};
 
   final IdeFileService files;
   final bool windows;
@@ -55,10 +68,11 @@ final class IdeLaunchFiles implements LaunchFileStore {
   @override
   Future<String?> read(VsUri uri) async {
     if (uri.scheme != 'file') return null;
+    final path = uri.fsPath(windows: windows);
     try {
-      return await files.read(uri.fsPath(windows: windows));
-    } on Object {
-      // Not there (yet).
+      return _baseline[path] = await files.read(path);
+    } on IdeFileNotFoundException {
+      _baseline.remove(path);
       return null;
     }
   }
@@ -66,17 +80,24 @@ final class IdeLaunchFiles implements LaunchFileStore {
   @override
   Future<void> write(VsUri uri, String content) async {
     final path = uri.fsPath(windows: windows);
-    try {
-      await files.create(p.dirname(path), directory: true);
-    } on Object {
-      // There already.
+    if (workspace?.modelOf(path)?.isDirty ?? false) {
+      throw StateError(
+        'Save the open launch.json before adding a configuration.',
+      );
     }
-    try {
+    final expected = _baseline[path];
+    if (expected == null) {
+      try {
+        await files.create(p.dirname(path), directory: true);
+      } on IdeFileExistsException {
+        // The folder already exists.
+      }
       await files.create(path);
-    } on Object {
-      // There already: written over.
+      await files.read(path);
     }
-    await files.write(path, content);
+    await files.write(path, content, expectedText: expected ?? '');
+    _baseline[path] = content;
+    await workspace?.reload([path]);
   }
 }
 
@@ -115,6 +136,69 @@ final class IdeDebugHost extends DebugServiceHost {
 
   void Function()? onOpenDebugView;
   void Function()? onOpenRepl;
+  TerminalInstance Function(TerminalLaunchConfig)? createTerminal;
+
+  @override
+  Future<int> runInTerminal(Json args, String sessionId) async {
+    final create = createTerminal;
+    if (_disposed || create == null || workspace.files is IdeHostFiles) {
+      throw StateError('Debugging requires a local integrated terminal.');
+    }
+    if ((args['kind'] ?? 'integrated') != 'integrated' ||
+        args['argsCanBeInterpretedByShell'] == true) {
+      throw UnsupportedError(
+        'Only integrated terminals with literal arguments are supported.',
+      );
+    }
+    final argv = args['args'];
+    if (argv is! List ||
+        argv.isEmpty ||
+        argv.any((arg) => arg is! String || arg.contains('\x00')) ||
+        argv.first == '') {
+      throw const FormatException('Invalid runInTerminal arguments.');
+    }
+    final env = args['env'];
+    if (env != null &&
+        (env is! Map ||
+            env.entries.any((entry) {
+              final key = entry.key;
+              final value = entry.value;
+              return key is! String ||
+                  key.isEmpty ||
+                  key.contains('=') ||
+                  key.contains('\x00') ||
+                  (value != null &&
+                      (value is! String || value.contains('\x00')));
+            }))) {
+      throw const FormatException('Invalid runInTerminal environment.');
+    }
+    final cwd = args['cwd'] as String?;
+    if (cwd != null && cwd.contains('\x00')) {
+      throw const FormatException('Invalid runInTerminal working directory.');
+    }
+    final terminal = create(
+      TerminalLaunchConfig(
+        name: args['title'] as String?,
+        executable: argv.first as String,
+        arguments: argv.skip(1).cast<String>().toList(),
+        cwd: cwd,
+        env: (env as Map?)?.cast<String, String?>(),
+        isTransient: true,
+        isFeatureTerminal: true,
+        waitOnExit: (_) => language == 'zh'
+            ? '按任意键关闭终端。'
+            : 'Press any key to close the terminal.',
+      ),
+    );
+    // A failed launch disposes the terminal and closes its ready stream.
+    try {
+      return await terminal.onProcessReady.first;
+    } on StateError {
+      throw StateError(
+        terminal.exitMessage ?? 'Debug terminal closed before startup.',
+      );
+    }
+  }
 
   bool _disposed = false;
 
@@ -237,10 +321,10 @@ final class IdeDebugHost extends DebugServiceHost {
           ),
         );
       }
-      return null;
+      return debugLanguageFor(path);
     }
     final language = lsp.catalog.languageFor(path);
-    return language?.languageId ?? language?.id;
+    return language?.languageId ?? language?.id ?? debugLanguageFor(path);
   }
 
   @override
@@ -253,6 +337,44 @@ final class IdeDebugHost extends DebugServiceHost {
     final editor? => workspaceFolderOf(editor.uri)?.uri,
     null => workspaceFolders.firstOrNull?.uri,
   };
+
+  List<String>? _trustedFolders;
+
+  List<String> get _debugFolders => [
+    for (final folder in workspaceFolders)
+      folder.uri.fsPath(windows: isWindows),
+  ];
+
+  @override
+  Future<bool> requestWorkspaceTrust(String message) async {
+    if (_disposed || workspace.files is IdeHostFiles) return false;
+    final folders = _debugFolders;
+    if (folders.isEmpty) return false;
+    if (!listEquals(folders, _trustedFolders)) {
+      final paths = folders.join('\n');
+      final accepted = await confirmHost?.call('$message\n\n$paths');
+      if (accepted != true ||
+          _disposed ||
+          !listEquals(folders, _debugFolders)) {
+        return false;
+      }
+      _trustedFolders = folders;
+    }
+    return true;
+  }
+
+  @override
+  Future<TaskRunResult> runTask(
+    DebugWorkspaceFolder? root,
+    Object? task, {
+    bool checkErrors = true,
+  }) async {
+    if (task == null) return TaskRunResult.success;
+    showError(
+      'Debug tasks are not supported. Run "$task" manually and remove it from launch.json.',
+    );
+    return TaskRunResult.failure;
+  }
 
   @override
   Future<void> saveAll() async {
@@ -464,8 +586,28 @@ final class IdeDebug {
       storage: state == null
           ? MemoryDebugStorageBackend()
           : IdeDebugStorage(state),
-      fileStore: IdeLaunchFiles(workspace.files, windows: host.isWindows),
+      fileStore: IdeLaunchFiles(
+        workspace.files,
+        windows: host.isWindows,
+        workspace: workspace,
+      ),
     );
+    if (workspace.files is! IdeHostFiles && workspace.hasFolder) {
+      service.configurationManager.discover = (folder) =>
+          discoverDebugConfigurations(
+            folder.uri.fsPath(windows: host.isWindows),
+          );
+      registerBuiltinDebuggers(
+        service,
+        workspace.languages,
+        tools: userDirectory == null
+            ? null
+            : DebugTools(
+                p.join(p.dirname(userDirectory), 'servers', '.debug'),
+                (message) => host.notify(message, source: 'Debug'),
+              ),
+      );
+    }
     final debug = IdeDebug._(host, service, state);
     unawaited(debug._initialize());
     return debug;
@@ -501,8 +643,12 @@ final class IdeDebug {
     if (_disposed) return;
     _disposed = true;
     host.dispose();
-    service.dispose();
-    await _state?.dispose();
+    try {
+      await service.stopSession(null);
+    } finally {
+      service.dispose();
+      await _state?.dispose();
+    }
   }
 }
 

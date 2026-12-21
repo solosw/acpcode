@@ -75,7 +75,11 @@ Future<StandardLsp> standardLsp({AssetBundle? bundle}) =>
 LspManager standardLspManager(String root, {AssetBundle? bundle}) {
   final loading = standardLsp(bundle: bundle);
   final catalog = LoadingLspCatalog();
-  final manager = LspManager(root, catalog, _LoadingProvider(loading));
+  final manager = platform.createManager(
+    root,
+    catalog,
+    _LoadingProvider(loading),
+  );
   loading.then(
     (lsp) {
       catalog.loaded = lsp.catalog;

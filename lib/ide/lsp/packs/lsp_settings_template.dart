@@ -10,6 +10,12 @@ const lspSettingsTemplate = '''
 // Saved, it applies to the open files at once. Every field:
 // https://github.com/baocode-dev/baocode/blob/main/lib/ide/lsp/packs/README.md
 {
+  // Download missing supported local language servers, runtimes and debuggers.
+  // "autoInstallTools": true,
+  // Only allow trusted workspaces to run their own Python, TypeScript or Dart SDK.
+  // "trustedToolchainRoots": ["/absolute/path/to/project"],
+  // The Java debugger plugin is loaded by JDT LS. Keep it outside your workspace.
+  // "javaDebugJar": "/absolute/path/to/com.microsoft.java.debug.plugin.jar",
   // A server of your own for a language, e.g. rust-glancer in place of
   // rust-analyzer for Rust. Its command is a name on your PATH, or the
   // executable's full path.

@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../chat/chat_models.dart' show ToolKind;
 import '../chat/chat_session.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../workspace/session_tools.dart';
@@ -15,6 +16,11 @@ class ScheduledTools {
     ClaudeSdkTools.register(
       ClaudeSdkTool(
         name: name,
+        kind: ToolKind.other,
+        summary: (input, _) => switch (input['name']) {
+          final String name => name.trim(),
+          _ => '',
+        },
         description:
             'Create an enabled recurring task only when the user asks '
             'for one. An optional shell script runs first in the project folder '

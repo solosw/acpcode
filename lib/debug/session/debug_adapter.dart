@@ -47,6 +47,11 @@ abstract interface class DebugAdapterTransport {
   void dispose();
 }
 
+/// Local adapters may need to install their tools before the first launch.
+abstract interface class DebugAdapterStartup {
+  Duration get startTimeout;
+}
+
 /// A transport whose incoming side is fed from outside: the extension
 /// host's `$acceptDAMessage`, `$acceptDAError` and `$acceptDAExit`.
 abstract class EmitterDebugAdapterTransport implements DebugAdapterTransport {
@@ -162,6 +167,7 @@ class DebugAdapter {
     void Function(Json response)? callback, {
     Duration? timeout,
   }) {
+    if (_disposed) throw const DebugCancelledError();
     final request = <String, Object?>{'command': command};
     if (args is Map && args.isNotEmpty) request['arguments'] = args;
     _internalSend('request', request);
@@ -231,13 +237,15 @@ class DebugAdapter {
     sendMessage(message);
   }
 
-  /// Fails what is still waiting for an answer, half a second on.
   Future<void> cancelPendingRequests() async {
-    if (_pendingRequests.isEmpty) return;
-    final pending = Map.of(_pendingRequests);
-    await Future<void>.delayed(const Duration(milliseconds: 500));
-    pending.forEach((requestSeq, callback) {
-      callback({
+    _cancelPending();
+  }
+
+  void _cancelPending() {
+    for (final requestSeq in pendingRequestIds) {
+      final callback = _pendingRequests.remove(requestSeq);
+      _clearPendingRequestTimer(requestSeq);
+      callback?.call({
         'type': 'response',
         'seq': 0,
         'request_seq': requestSeq,
@@ -245,9 +253,7 @@ class DebugAdapter {
         'command': 'canceled',
         'message': 'canceled',
       });
-      _pendingRequests.remove(requestSeq);
-      _clearPendingRequestTimer(requestSeq);
-    });
+    }
   }
 
   void _clearPendingRequestTimer(int requestSeq) =>
@@ -256,7 +262,9 @@ class DebugAdapter {
   List<int> get pendingRequestIds => _pendingRequests.keys.toList();
 
   void dispose() {
+    if (_disposed) return;
     _disposed = true;
+    _cancelPending();
     for (final timer in _pendingRequestTimers.values) {
       timer.cancel();
     }

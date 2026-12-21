@@ -151,6 +151,7 @@ void main() {
     );
     expect(find.text('compute'), findsWidgets);
     expect(find.text('compute'), findsWidgets);
+    await tester.runAsync(() => service.stopSession(null));
     service.dispose();
   });
 
@@ -171,6 +172,7 @@ void main() {
       'build/debug-screens/debug_breakpoints.png',
       size: const Size(360, 220),
     );
+    await tester.runAsync(() => service.stopSession(null));
     service.dispose();
   });
 
@@ -298,6 +300,7 @@ void main() {
     );
     expect(find.byType(DebugExpressionLabel), findsNWidgets(2));
     expect(find.textContaining('age: 36', findRichText: true), findsWidgets);
+    await tester.runAsync(() => service.stopSession(null));
     service.dispose();
   });
 
@@ -313,6 +316,7 @@ void main() {
       size: const Size(420, 120),
     );
     expect(find.byType(DebugToolbar), findsOneWidget);
+    await tester.runAsync(() => service.stopSession(null));
     service.dispose();
   });
 

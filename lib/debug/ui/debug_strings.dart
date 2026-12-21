@@ -56,6 +56,11 @@ class DebugStrings {
   String get startDebugging => _t('startDebugging');
   String get runWithoutDebugging => _t('runWithoutDebugging');
   String get noConfigurations => _t('noConfigurations');
+  String get welcomeNoEntry => _t('welcomeNoEntry');
+  String get debugCurrentFile => _t('debugCurrentFile');
+  String get detected => _t('detected');
+  String get saveDetected => _t('saveDetected');
+  String get refreshDetected => _t('refreshDetected');
   String get addConfiguration => _t('addConfiguration');
   String get openLaunchJson => _t('openLaunchJson');
   String get createLaunchJson => _t('createLaunchJson');
@@ -172,6 +177,11 @@ const _en = <String, String>{
   'startDebugging': 'Start Debugging',
   'runWithoutDebugging': 'Run Without Debugging',
   'noConfigurations': 'No Configurations',
+  'welcomeNoEntry': 'Open a runnable file or add a debug configuration.',
+  'debugCurrentFile': 'Debug current file',
+  'detected': 'Detected',
+  'saveDetected': 'Save selected configuration to launch.json',
+  'refreshDetected': 'Rescan for debug configurations',
   'addConfiguration': 'Add Configuration...',
   'openLaunchJson': "Open 'launch.json'",
   'createLaunchJson': 'create a launch.json file',
@@ -274,6 +284,11 @@ const _zh = <String, String>{
   'startDebugging': '开始调试',
   'runWithoutDebugging': '以非调试模式运行',
   'noConfigurations': '没有配置',
+  'welcomeNoEntry': '请打开可运行的文件或添加调试配置。',
+  'debugCurrentFile': '调试当前文件',
+  'detected': '自动识别',
+  'saveDetected': '将当前配置保存到 launch.json',
+  'refreshDetected': '重新扫描调试入口',
   'addConfiguration': '添加配置...',
   'openLaunchJson': '打开 "launch.json"',
   'createLaunchJson': '创建 launch.json 文件',

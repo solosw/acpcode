@@ -5106,22 +5106,27 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   Widget _buildGrid({required bool showToggle}) {
     if (_scheduling && _taskScheduler != null) {
       final header = WindowControls.drawsHeader;
-      return ScheduledTasksView(
-        scheduler: _taskScheduler!,
-        workspace: _workspace,
-        onClose: _closeCustomize,
-        onOpenAgent: _openAgent,
-        leading: !header && showToggle
-            ? SidebarIconButton(
-                icon: Codicons.layoutSidebarLeftOff,
-                tooltip: context.l10n.windowShowSidebar,
-                command: 'workbench.action.toggleSidebarVisibility',
-                onTap: _toggle,
-              )
-            : null,
-        titleBarInset: !header && showToggle
-            ? AppMetrics.trafficLightsWidth + 8
-            : 12,
+      return _footless(
+        Island(
+          color: AppColors.conversationSurface,
+          child: ScheduledTasksView(
+            scheduler: _taskScheduler!,
+            workspace: _workspace,
+            onClose: _closeCustomize,
+            onOpenAgent: _openAgent,
+            leading: !header && showToggle
+                ? SidebarIconButton(
+                    icon: Codicons.layoutSidebarLeftOff,
+                    tooltip: context.l10n.windowShowSidebar,
+                    command: 'workbench.action.toggleSidebarVisibility',
+                    onTap: _toggle,
+                  )
+                : null,
+            titleBarInset: !header && showToggle
+                ? AppMetrics.trafficLightsWidth + 8
+                : 12,
+          ),
+        ),
       );
     }
     if (_stashing) {
