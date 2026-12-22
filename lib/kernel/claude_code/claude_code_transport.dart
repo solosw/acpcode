@@ -52,6 +52,7 @@ class ClaudeLaunch {
     this.model,
     this.permissionMode,
     this.effort,
+    this.fast,
     this.thinking,
     this.autocompact,
     this.autoModeDuringPlan,
@@ -59,7 +60,7 @@ class ClaudeLaunch {
     this.persist = true,
     this.env,
     this.builtinCore = false,
-    this.agy = false,
+    this.pluginId,
     this.settingsPath,
     this.promptPath,
     this.directories = const [],
@@ -72,7 +73,6 @@ class ClaudeLaunch {
     this.models = const [],
     this.additionalModels = const [],
     this.sdkServers = const [],
-    this.bridgedMcpServers = const {},
     this.tools,
     this.userServers = false,
     this.allowed = const [],
@@ -92,9 +92,6 @@ class ClaudeLaunch {
   /// The app's own MCP servers (see claude_sdk_tools.dart), their tools
   /// allowed without asking: they only do what the app does.
   final List<String> sdkServers;
-
-  /// Session-scoped MCP endpoints reached via the SSH connection.
-  final Map<String, Map<String, Object?>> bridgedMcpServers;
 
   /// The only built-in tools it has (`--tools`; none for an empty list),
   /// [sdkServers]' tools aside; all when null. Set, [sdkServers] are its
@@ -149,6 +146,10 @@ class ClaudeLaunch {
   final String? permissionMode;
   final String? effort;
 
+  /// Initial fast-mode selection forwarded to plugin transports (`'fast'` or
+  /// `'standard'`); null when unset.
+  final String? fast;
+
   /// Whether the model thinks, as Claude Code's `alwaysThinkingEnabled`
   /// setting: false turns it off; null leaves the user's own.
   final bool? thinking;
@@ -187,10 +188,10 @@ class ClaudeLaunch {
   /// the session's model or one its roles pick (ModelProviders.builtinCoreOnly).
   final bool builtinCore;
 
-  /// Whether it runs on Google's Antigravity CLI (`agy`, over ACP), the
-  /// session's model one of its: [model] its id, [effort] its thinking
-  /// level, [env] none.
-  final bool agy;
+  /// Agent plugin id to run via `PluginClaudeTransport` (locally or on a
+  /// remote host) when the picked model belongs to an enabled plugin
+  /// (`@plugin:<pluginId>/<modelId>`).
+  final String? pluginId;
 
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
@@ -236,13 +237,13 @@ class ClaudeLaunch {
     String? settingsPath,
     String? promptPath,
     String? instructions,
-    Map<String, Map<String, Object?>>? bridgedMcpServers,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
     model: model,
     permissionMode: permissionMode,
     effort: effort,
+    fast: fast,
     thinking: thinking,
     autocompact: autocompact,
     autoModeDuringPlan: autoModeDuringPlan,
@@ -250,7 +251,7 @@ class ClaudeLaunch {
     persist: persist,
     env: env ?? this.env,
     builtinCore: builtinCore,
-    agy: agy,
+    pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
     directories: directories,
@@ -263,7 +264,6 @@ class ClaudeLaunch {
     models: models,
     additionalModels: additionalModels,
     sdkServers: sdkServers,
-    bridgedMcpServers: bridgedMcpServers ?? this.bridgedMcpServers,
     tools: tools,
     userServers: userServers,
     allowed: allowed,
@@ -411,16 +411,13 @@ class ClaudeLaunch {
       tools.join(','),
       if (!userServers) '--strict-mcp-config',
     ],
-    if (sdkServers.isNotEmpty || bridgedMcpServers.isNotEmpty) ...[
+    if (sdkServers.isNotEmpty) ...[
       '--mcp-config',
       jsonEncode({
         'mcpServers': {
-          ...bridgedMcpServers,
           for (final name in sdkServers) name: {'type': 'sdk', 'name': name},
         },
       }),
-    ],
-    if (sdkServers.isNotEmpty) ...[
       '--allowedTools',
       sdkServers.map((name) => 'mcp__$name').join(','),
     ],

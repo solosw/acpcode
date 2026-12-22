@@ -31,15 +31,11 @@ enum DataDirectorySource {
 /// <path>/state/{state.json,storage.json,*-processes.json}
 /// <path>/servers/  <path>/language-packs/
 /// <path>/checkpoints/             what files were before agents changed them
-/// <path>/tasks/                   everyday tasks not tied to a project
 /// <path>/workspaces/              the folders of multi-folder workspaces
 /// <path>/cache/                   what can be made again, to start faster
 /// <path>/pastes/                  pastes too long to send, which agents read
 /// <path>/logs/errors.log          the errors the app did not handle
 /// <path>/extensions/              theme extensions, as VS Code lays them out
-/// <path>/plugins/                 user-installed plugins (models, kernels)
-/// <path>/sessions/                BaoCode-owned conversation ledgers
-/// <path>/projects.json            BaoCode-owned project registry
 /// <path>/browser/                 the browser's bridge: whether one connected
 /// <path>/images/                  the pictures agents made (generate_image)
 /// <path>/secrets/                 providers' keys, where the system has no
@@ -82,6 +78,10 @@ class DataDirectory {
   /// What the app keeps for itself.
   String get stateDir => p.join(path, 'state');
 
+  String get projectsFile => p.join(path, 'projects.json');
+  String get sessionsDir => p.join(path, 'sessions');
+  String get tasksDir => p.join(path, 'tasks');
+
   /// The Workspace's preferences ([PreferenceStore]).
   String get stateFile => p.join(stateDir, 'state.json');
 
@@ -112,9 +112,6 @@ class DataDirectory {
   /// project_workspace.dart).
   String get workspacesDir => p.join(path, 'workspaces');
 
-  /// The persistent working folder for tasks not tied to a project.
-  String get tasksDir => p.join(path, 'tasks');
-
   /// The pictures uploaded as project icons, and `index.json` listing them
   /// (see icon_library.dart).
   String get iconsDir => p.join(path, 'icons');
@@ -131,15 +128,16 @@ class DataDirectory {
   /// (`publisher.name-version/`, `extensions.json`).
   String get extensionsDir => p.join(path, 'extensions');
 
-  /// User-installed BaoCode plugins (`<id>/plugin.json`, see lib/plugins/).
+  /// Installed kernel plugins, their extracted runtime host, and staging data
+  /// (see lib/kernel/plugins/).
+  String get kernelsDir => p.join(path, 'kernels');
+
+  /// User-installed plugins from the original plugin host.
   String get pluginsDir => p.join(path, 'plugins');
 
-  /// BaoCode-owned conversation ledgers (`<projectId>/<sessionId>.jsonl` and
-  /// `index.json`, see lib/sessions/).
-  String get sessionsDir => p.join(path, 'sessions');
-
-  /// BaoCode-owned project asset registry (see lib/sessions/).
-  String get projectsFile => p.join(path, 'projects.json');
+  /// Managed Bun runtime used to execute kernel plugins when no system Bun
+  /// executable is configured or found.
+  String get bunDir => p.join(path, 'tools', 'bun');
 
   /// What the browser's bridge keeps (see lib/browser/): `connected`, the
   /// mark that a browser has connected once.
@@ -168,13 +166,15 @@ class DataDirectory {
     'pastes',
     'icons',
     'workspaces',
-    'tasks',
     'logs',
     'extensions',
+    'tasks',
     'acp-agents',
     'plugins',
     'sessions',
     'projects.json',
+    'kernels',
+    'tools',
     'browser',
     'images',
     // Where the providers' keys are kept where the system has no keychain

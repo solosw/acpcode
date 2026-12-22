@@ -6,6 +6,8 @@ import 'package:bao_remote/lsp_install.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
+import 'tool_download.dart';
+
 /// Private, versioned adapters shared by local workspaces. Only called after
 /// workspace trust, when the selected interpreter or PATH lacks an adapter.
 final class DebugTools {
@@ -15,7 +17,7 @@ final class DebugTools {
     Downloader? downloader,
     CommandRunner? runner,
   }) : root = p.normalize(p.absolute(root)),
-       _downloader = downloader ?? HttpDownloader(),
+       _downloader = downloader ?? ideToolDownloader(),
        _runner = runner ?? const ProcessCommandRunner();
 
   final String root;
@@ -77,14 +79,34 @@ final class DebugTools {
     final archive = File(
       p.join(directory, name.endsWith('.whl') ? 'debugpy.zip' : name),
     );
-    await _downloader.download(uri, archive.path);
-    final digest = await (sha512Integrity ? sha512 : sha256)
-        .bind(archive.openRead())
-        .single;
-    if ((sha512Integrity ? base64.encode(digest.bytes) : digest.toString()) !=
-        checksum) {
-      throw StateError('Checksum mismatch for $url');
-    }
+    final mirror = switch (uri.host) {
+      'files.pythonhosted.org' => uri.replace(
+        host: 'pypi.tuna.tsinghua.edu.cn',
+      ),
+      'github.com' => Uri.tryParse(
+        Platform.environment['BAOCODE_JS_DEBUG_DOWNLOAD_URL'] ?? '',
+      ),
+      _ => null,
+    };
+    await downloadIdeTool(
+      downloader: _downloader,
+      official: uri,
+      mirror: mirror?.scheme == 'https' && mirror!.host.isNotEmpty
+          ? mirror
+          : null,
+      destination: archive.path,
+      verify: () async {
+        final digest = await (sha512Integrity ? sha512 : sha256)
+            .bind(archive.openRead())
+            .single;
+        final actual = sha512Integrity
+            ? base64.encode(digest.bytes)
+            : digest.toString();
+        if (actual != checksum) {
+          throw FormatException('Checksum mismatch for $url');
+        }
+      },
+    );
     await unpackDownload(archive.path, runner: _runner);
   }
 
@@ -137,6 +159,9 @@ final class DebugTools {
           'GOBIN': dir,
           'GOWORK': 'off',
           'GOFLAGS': '',
+          'GOPROXY':
+              environment['GOPROXY'] ??
+              'https://goproxy.cn|https://proxy.golang.org,direct',
         },
       );
       if (result.exitCode != 0) throw StateError(result.stderr);

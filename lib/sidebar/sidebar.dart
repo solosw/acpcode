@@ -212,6 +212,8 @@ class Sidebar extends StatefulWidget {
     this.onOpenFolderOn,
     this.editSshHost,
     this.onOpenSettings,
+    this.onPlugins,
+    this.pluginsOpen = false,
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
@@ -298,6 +300,13 @@ class Sidebar extends StatefulWidget {
   /// Opens the settings: the gear at the bottom; none without it.
   final VoidCallback? onOpenSettings;
 
+  /// Shows the plugins manager in place of the chat; no Plugins row
+  /// without it.
+  final VoidCallback? onPlugins;
+
+  /// It shows: the Plugins row is selected.
+  final bool pluginsOpen;
+
   /// Opens the search palette (agents, what was said in them, files,
   /// actions); no Search row without it.
   final VoidCallback? onSearch;
@@ -316,10 +325,7 @@ class Sidebar extends StatefulWidget {
   /// They show: the Stash row is selected.
   final bool stashing;
 
-  /// Opens the locally scheduled automations below Stash.
   final VoidCallback? onScheduledTasks;
-
-  /// The scheduled tasks page replaces the conversations.
   final bool scheduling;
 
   /// The stashes each conversation carries out, on its row; none without
@@ -517,16 +523,23 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Customize or the Stash shown: its row is the one picked, not the
-    // conversation picked before it.
-    if (_onPage && !(oldWidget.customizing || oldWidget.stashing)) {
+    // Plugins, Customize or the Stash shown: its row is the one picked, not
+    // the conversation picked before it.
+    if (_onPage &&
+        !(oldWidget.pluginsOpen ||
+            oldWidget.customizing ||
+            oldWidget.stashing ||
+            oldWidget.scheduling)) {
       _listSelection.select(null);
     }
   }
 
-  /// A page (Customize, Stash or Scheduled Tasks) replaces the chat.
+  /// Plugins, Customize or the Stash is shown in place of the chat.
   bool get _onPage =>
-      widget.customizing || widget.stashing || widget.scheduling;
+      widget.pluginsOpen ||
+      widget.customizing ||
+      widget.stashing ||
+      widget.scheduling;
 
   @override
   void dispose() {
@@ -1130,22 +1143,6 @@ class _SidebarState extends State<Sidebar>
     ideRevealRange(_listScroll, _rowOffsets[index], _rowOffsets[index + 1]);
   }
 
-  Future<void> _createDefaultTask() async {
-    final host = _workspace.sidebarAllHosts
-        ? _current?.project.host
-        : _workspace.sidebarHost;
-    try {
-      final project = await _workspace.openDefaultTaskProjectOn(host);
-      if (mounted) _create(project);
-    } catch (error) {
-      if (!mounted) return;
-      final (message, detail) = sshErrorText(error, context.l10n);
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text([?message, ?detail].join('\n'))));
-    }
-  }
-
   void _create([Project? project]) {
     // Where the sidebar lists: the open agent's project if it is there.
     project ??= switch (_current?.project) {
@@ -1344,19 +1341,17 @@ class _SidebarState extends State<Sidebar>
                   final host? when _workspace.sidebarProjectsOn(host).isEmpty =>
                     () => widget.onOpenFolderOn?.call(host),
                   null when _workspace.sidebarProjectsHere.isEmpty =>
-                    _workspace.defaultTaskDirectory != null
-                        ? () => _create(_workspace.openDefaultTaskProject())
-                        : widget.onOpenFolder ?? () {},
+                    widget.onOpenFolder ?? () {},
                   _ => _create,
                 },
               ),
             ),
-            if (_workspace.defaultTaskDirectory != null ||
-                _workspace.sidebarHost != null)
+            if (widget.onPlugins case final plugins?)
               _NavRow(
-                icon: Codicons.home,
-                label: context.l10n.defaultTasksTitle,
-                onTap: _createDefaultTask,
+                icon: Codicons.extensions,
+                label: context.l10n.sidebarPlugins,
+                selected: widget.pluginsOpen,
+                onTap: plugins,
               ),
             if (widget.onSearch case final search?)
               _NavRow(
@@ -1403,14 +1398,12 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.scheduling,
                 onTap: scheduled,
               ),
-            if (widget.onSearch != null ||
+            if (widget.onPlugins != null ||
+                widget.onSearch != null ||
                 widget.onCustomize != null ||
                 widget.onStash != null ||
                 widget.onScheduledTasks != null)
-              if (widget.onSearch != null ||
-                  widget.onCustomize != null ||
-                  widget.onStash != null)
-                const SizedBox(height: 4),
+              const SizedBox(height: 4),
             _buildGroupingBar(),
             Expanded(child: _buildList()),
             _buildFooter(),

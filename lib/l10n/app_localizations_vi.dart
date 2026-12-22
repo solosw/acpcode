@@ -7348,7 +7348,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarSearch => 'Tìm kiếm';
 
   @override
-  String get sidebarCustomize => 'Plugin';
+  String get sidebarCustomize => 'Kỹ năng';
 
   @override
   String get sidebarOpenProject => 'Dự án mở';
@@ -7408,13 +7408,13 @@ class AppLocalizationsVi extends AppLocalizations {
   String get paletteHintChangeFilter => 'Thay đổi bộ lọc';
 
   @override
-  String get customizeTitle => 'Plugin';
+  String get customizeTitle => 'Tùy chỉnh';
 
   @override
   String get customizeSearchPlaceholder => 'Tìm kiếm plugin, kỹ năng, MCP…';
 
   @override
-  String get customizeKindPlugins => 'Đã cài đặt';
+  String get customizeKindPlugins => 'Plugin';
 
   @override
   String get customizeKindMcps => 'MCP';
@@ -7447,7 +7447,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeScopeLocal => 'Địa phương';
 
   @override
-  String get customizeScopePlugin => 'Lõi và môi trường chạy';
+  String get customizeScopePlugin => 'Đã cài đặt';
 
   @override
   String get customizeUserOnly => 'Chỉ người dùng';
@@ -7462,7 +7462,8 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeNoMatches => 'Không có kết quả phù hợp';
 
   @override
-  String get customizeUnsupported => 'Cần ứng dụng máy tính để quản lý plugin.';
+  String get customizeUnsupported =>
+      'Tùy chỉnh Claude Code cần có ứng dụng dành cho máy tính để bàn.';
 
   @override
   String get customizeSave => 'Cứu';
@@ -7480,7 +7481,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get customizeEdit => 'Biên tập';
 
   @override
-  String get customizeReadOnly => 'Chỉ đọc. Tệp được quản lý tự động.';
+  String get customizeReadOnly => 'Chỉ đọc: Claude Code giữ chính tệp này.';
 
   @override
   String get customizeEnabled => 'Đã bật';
@@ -7490,13 +7491,13 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      'Không tải được liên kết. Hãy cài trực tiếp thư mục plugin hoặc tạo lại liên kết.';
+      'Chưa được tải: đây là liên kết mà hệ thống không thể theo dõi. Cài đặt kỹ năng dưới dạng thư mục thực hoặc liên kết lại.';
 
   @override
   String get customizeBack => 'Mặt sau';
 
   @override
-  String get customizeClose => 'Đóng plugin';
+  String get customizeClose => 'Đóng Tùy chỉnh';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -7560,7 +7561,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get customizeEmptyPlugins =>
-      'Chưa tải plugin nào. Bạn có thể cài plugin từ thư mục trên máy.';
+      'Không có cài đặt nào. Cài đặt plugin bằng /plugin trong Claude Code.';
 
   @override
   String get pluginsTabOfficial => 'Chính thức';
@@ -10885,11 +10886,11 @@ class AppLocalizationsVi extends AppLocalizations {
   String get builtinCoreCopiedDefault => 'Đã sao chép';
 
   @override
-  String get settingsSectionCustomize => 'Plugin';
+  String get settingsSectionCustomize => 'Tùy chỉnh';
 
   @override
   String get settingsCustomizeKeywords =>
-      'plugin kỹ năng nhân tác nhân quy tắc lệnh claude bộ nhớ hooks mcp';
+      'kỹ năng tác nhân con quy tắc lệnh tác nhân claude bộ nhớ hooks mcp plugin';
 
   @override
   String get stashTitle => 'cất giữ';
@@ -16480,4 +16481,640 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ Chuyển · ↵ Kết nối';
+
+  @override
+  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+
+  @override
+  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+
+  @override
+  String get scmRescanningProjectRepositories =>
+      'Scanning project repositories…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      'Find Git repositories in the open project folders and update the repository list.';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Found $count new repositories.',
+      one: 'Found 1 new repository.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+
+  @override
+  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+
+  @override
+  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return 'Could not rescan project repositories: $error';
+  }
+
+  @override
+  String get sidebarPlugins => 'Plugin';
+
+  @override
+  String get modelPickerBuiltin => 'Tích hợp';
+
+  @override
+  String get modelPickerManagePlugins => 'Quản lý plugin…';
+
+  @override
+  String get modelPickerDefaultModel => 'Mặc định';
+
+  @override
+  String get modelPickerLoadingModels => 'Đang tải mô hình…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Cấu hình plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Cài đặt plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugin chỉ khả dụng trên ứng dụng máy tính.';
+
+  @override
+  String get pluginsSectionInstalled => 'Đã cài đặt';
+
+  @override
+  String get pluginsSectionExtensions => 'Tiện ích mở rộng Claude Code';
+
+  @override
+  String get pluginsSectionAvailable => 'Có sẵn';
+
+  @override
+  String get pluginsEmptyInstalled => 'Chưa cài đặt plugin nào.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Chọn một plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Chọn một plugin từ danh sách để xem hoặc cấu hình, hoặc cài đặt từ GitHub, npm hay thư mục cục bộ.';
+
+  @override
+  String get pluginsCatalogLoading => 'Đang tải danh sách plugin…';
+
+  @override
+  String get pluginsCatalogEmpty => 'Hiện không có plugin nào khả dụng.';
+
+  @override
+  String get pluginsNoMatches => 'Không có plugin nào khớp với tìm kiếm.';
+
+  @override
+  String get pluginsSourceOfficial => 'Chính thức';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Liên kết cục bộ';
+
+  @override
+  String get pluginsSourceLocal => 'Cục bộ';
+
+  @override
+  String get pluginsCliReady => 'Sẵn sàng';
+
+  @override
+  String get pluginsCliNotFound => 'Không tìm thấy CLI';
+
+  @override
+  String get pluginsCliSectionHeading => 'Trạng thái & thiết lập CLI';
+
+  @override
+  String get pluginsCliInstallLabel => 'Lệnh cài đặt';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Tệp thực thi: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Mở trang chủ';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Đăng nhập';
+
+  @override
+  String get pluginsHealthReady => 'Bình thường';
+
+  @override
+  String get pluginsHealthStarting => 'Đang khởi động';
+
+  @override
+  String get pluginsHealthIdle => 'Nhàn rỗi';
+
+  @override
+  String get pluginsHealthFailed => 'Lỗi';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Bật $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Cấu hình';
+
+  @override
+  String get pluginsConfigSaved => 'Đã lưu';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field phải là một số hợp lệ.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Chọn…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Đã lưu — để trống để giữ nguyên';
+
+  @override
+  String get pluginsSecretClearedHint => 'Sẽ bị xóa khi lưu';
+
+  @override
+  String get pluginsSecretClear => 'Xóa';
+
+  @override
+  String get pluginsActionCheckStatus => 'Kiểm tra trạng thái';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Đang kiểm tra trạng thái…';
+
+  @override
+  String get pluginsActionReload => 'Tải lại';
+
+  @override
+  String get pluginsActionReloading => 'Đang tải lại…';
+
+  @override
+  String get pluginsActionUpdating => 'Đang cập nhật…';
+
+  @override
+  String get pluginsActionLogs => 'Nhật ký';
+
+  @override
+  String get pluginsActionUninstall => 'Gỡ cài đặt';
+
+  @override
+  String get pluginsActionUninstalling => 'Đang gỡ cài đặt…';
+
+  @override
+  String get pluginsCopied => 'Đã sao chép';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Gốc';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Khả năng';
+
+  @override
+  String get pluginsInstall => 'Cài đặt';
+
+  @override
+  String get pluginsStageRuntime => 'Đang chuẩn bị môi trường chạy…';
+
+  @override
+  String get pluginsStageFetching => 'Đang tải xuống plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Đang giải nén tệp…';
+
+  @override
+  String get pluginsStageDependencies => 'Đang cài đặt phụ thuộc…';
+
+  @override
+  String get pluginsStageInstalling => 'Đang hoàn tất cài đặt…';
+
+  @override
+  String get pluginsStageDone => 'Hoàn tất';
+
+  @override
+  String get pluginsRuntimeError =>
+      'Không thể chuẩn bị môi trường chạy plugin.';
+
+  @override
+  String get pluginsErrorGeneric => 'Đã xảy ra lỗi. Vui lòng thử lại.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Cài đặt plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Nguồn plugin';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg hoặc /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Hỗ trợ URL GitHub (gồm /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package và thư mục cục bộ.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Chọn thư mục…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Chọn tệp…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Nguồn: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal =>
+      'Liên kết thư mục cục bộ (để phát triển)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'Plugin này sẽ chạy trên máy tính của bạn với quyền người dùng hiện tại. Các tập lệnh cài đặt tự động đã bị tắt. Chỉ cài đặt plugin từ nguồn bạn tin tưởng.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'Tôi tin tưởng nguồn này';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Tin tưởng & Cài đặt';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return 'Nhật ký $name';
+  }
+
+  @override
+  String get pluginsLogsEmpty => 'Chưa có nhật ký nào được ghi cho plugin này.';
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Sẽ gỡ bỏ $name và dừng tiến trình nếu đang chạy.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Sẽ hủy liên kết $name và dừng tiến trình nếu đang chạy. Thư mục nguồn trên đĩa của bạn sẽ không bị xóa.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Đồng thời xóa dữ liệu plugin và cài đặt đã lưu';
+
+  @override
+  String get pluginsClose => 'Đóng Plugin';
+
+  @override
+  String get pluginsCreateWithChat => 'Tạo bằng trò chuyện';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Giúp tôi xây dựng và kết nối một plugin BaoCode mới cho ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Tìm plugin…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Đang hiển thị tiện ích mở rộng Claude Code trên máy chủ từ xa này. Plugin tác nhân chỉ được quản lý trên máy tính này.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Mở rộng BaoCode bằng plugin';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Chọn một plugin từ danh sách để xem hoặc cài đặt, thêm từ GitHub, npm hay thư mục cục bộ, hoặc tự tạo trong trò chuyện.';
+
+  @override
+  String get pluginsSignIn => 'Đăng nhập';
+
+  @override
+  String get pluginsPromptConfirm => 'Xác nhận';
+
+  @override
+  String get pluginsPromptShowSecret => 'Hiện';
+
+  @override
+  String get pluginsPromptHideSecret => 'Ẩn';
+
+  @override
+  String get pluginsStatusHeading => 'Trạng thái';
+
+  @override
+  String get pluginsStatusLoading => 'Đang tải trạng thái…';
+
+  @override
+  String get pluginsStatusEmpty => 'Chưa có trạng thái nào.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Cập nhật lúc $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'Chưa có dữ liệu sử dụng.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return 'Còn lại $percent%';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Đặt lại $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Thao tác';
+
+  @override
+  String get pluginsActionRunning => 'Đang chạy…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Xác nhận $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Đã hủy thao tác.';
+
+  @override
+  String get pluginsActionFailed => 'Thao tác thất bại.';
+
+  @override
+  String get pluginsBundledHeading => 'Tích hợp sẵn';
+
+  @override
+  String get pluginsBundledSkills => 'Kỹ năng';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    return '$count máy chủ MCP';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'Chung';
+
+  @override
+  String get pluginsRemoteSupported => 'Từ xa';
+
+  @override
+  String get pluginsCapSwarm => 'Đa tác nhân';
+
+  @override
+  String get pluginsCapSubagents => 'Tác nhân phụ';
+
+  @override
+  String get pluginsCapQuota => 'Hạn mức';
+
+  @override
+  String get pluginsCapAccounts => 'Đa tài khoản';
+
+  @override
+  String get pluginsAccountUse => 'Dùng';
+
+  @override
+  String get pluginsAccountActive => 'Đang dùng';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Đổi tên tài khoản';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Tên hiển thị tài khoản';
+
+  @override
+  String get pluginsAccountMoveUp => 'Di chuyển lên';
+
+  @override
+  String get pluginsAccountMoveDown => 'Di chuyển xuống';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Xóa tài khoản \"$label\"? Thông tin đăng nhập đã lưu trong BaoCode sẽ bị xóa.';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => 'Lời nhắc phụ';
+
+  @override
+  String get pluginsCapRemote => 'Máy chủ từ xa';
+
+  @override
+  String get pluginsCapAuth => 'Xác thực';
+
+  @override
+  String get pluginsCapActions => 'Thao tác';
+
+  @override
+  String get pluginsCapStatusPanel => 'Bảng trạng thái';
+
+  @override
+  String get pluginsCapSkills => 'Kỹ năng tích hợp';
+
+  @override
+  String get pluginsCapMcpServers => 'Máy chủ MCP tích hợp';
+
+  @override
+  String get pluginsCapClaudeStream => 'Truyền luồng trực tiếp';
+
+  @override
+  String get pluginsCapModel => 'Mô hình';
+
+  @override
+  String get pluginsCapMode => 'Chế độ';
+
+  @override
+  String get pluginsCapPermission => 'Quyền';
+
+  @override
+  String get pluginsCapEffort => 'Mức suy luận';
+
+  @override
+  String get pluginsCapContextSize => 'Độ dài ngữ cảnh';
+
+  @override
+  String get pluginsCapFast => 'Chế độ nhanh';
+
+  @override
+  String get pluginsCapCommands => 'Lệnh gạch chéo';
+
+  @override
+  String get pluginsCapSuggestFiles => 'Đề cập tệp';
+
+  @override
+  String get pluginsCapContext => 'Mức dùng ngữ cảnh';
+
+  @override
+  String get pluginsCapUsage => 'Mức sử dụng';
+
+  @override
+  String get pluginsCapUsageLimit => 'Giới hạn sử dụng';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Tác vụ nền';
+
+  @override
+  String get pluginsCapQueue => 'Hàng đợi tin nhắn';
+
+  @override
+  String get pluginsCapRevertChanges => 'Hoàn tác thay đổi';
+
+  @override
+  String get pluginsCapWatchEdits => 'Chỉnh sửa tệp';
+
+  @override
+  String get pluginsCapRewind => 'Tua lại';
+
+  @override
+  String get pluginsCapFork => 'Nhân nhánh phiên';
+
+  @override
+  String get pluginsCapRename => 'Đổi tên phiên';
+
+  @override
+  String get pluginsCapImages => 'Hình ảnh';
+
+  @override
+  String get pluginsCapLoadHistory => 'Lịch sử phiên';
+
+  @override
+  String get pluginsCapMcp => 'Máy chủ MCP';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Xác nhận đổi mô hình';
+
+  @override
+  String get pluginsCapModelFallback => 'Mô hình dự phòng';
+
+  @override
+  String get pluginsCapStartPlans => 'Chế độ lập kế hoạch';
+
+  @override
+  String get pluginsCapCatalog => 'Phiên';
+
+  @override
+  String get pluginsFilterAll => 'Tất cả';
+
+  @override
+  String get pluginsFilterEnabled => 'Đã bật';
+
+  @override
+  String get pluginsFilterAvailable => 'Có sẵn';
+
+  @override
+  String get pluginsSectionEnabled => 'Đã bật';
+
+  @override
+  String get pluginsEmptyEnabled => 'Chưa có plugin nào được bật.';
+
+  @override
+  String get pluginsClearSearch => 'Xóa tìm kiếm';
+
+  @override
+  String get pluginsCliPrerequisites => 'Yêu cầu';
+
+  @override
+  String get pluginsCliToolHeading => 'Công cụ dòng lệnh';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return 'Không tìm thấy $binary';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Kiểm tra lại';
+
+  @override
+  String get pluginsCliSetupGuide => 'Hướng dẫn cài đặt & đăng nhập';
+
+  @override
+  String get pluginsAdvancedHeading => 'Tùy chọn nâng cao';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    return '$count tùy chọn';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'Thông tin thêm';
+
+  @override
+  String get pluginsInfoVersion => 'Phiên bản';
+
+  @override
+  String get pluginsInfoSource => 'Nguồn';
+
+  @override
+  String get pluginsInfoHomepage => 'Trang chủ';
+
+  @override
+  String get pluginsDefaultPathHint => 'Mặc định tìm trong PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Cài đặt $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Đã bật $name, chưa tìm thấy $binary';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Thiết lập';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Đã cài đặt $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Đã gỡ cài đặt $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Cho phép đọc hoặc ghi ngoài không gian làm việc và chạy lệnh không giới hạn.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Tìm $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Lưu tại';
+
+  @override
+  String get customizeReadOnlyShort => 'Chỉ đọc';
+
+  @override
+  String get mcpConnectionHeading => 'Kết nối';
+
+  @override
+  String get mcpToolsHeading => 'Công cụ';
+
+  @override
+  String get stashResetFilters => 'Đặt lại';
+
+  @override
+  String stashListHint(String modifier) {
+    return 'Nhấn $modifier để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu';
+  }
 }

@@ -22,6 +22,7 @@ import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
+import 'kernel/plugins/plugin_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_gate.dart';
@@ -49,7 +50,10 @@ import 'chat/widgets/hover_scroll_text.dart';
 import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
+import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
+import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -72,8 +76,9 @@ import 'ide/file_service.dart'
         localizedFileError,
         readBytesThrough,
         readFileBytes;
-import 'kernel/antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import 'kernel/claude_code/claude_settings_guard.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart'
+    show KernelPluginManager, PluginPromptRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -502,13 +507,12 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       backendFor: (location) => ProjectHost.of(location).terminals(backend),
       // A workspace's in its first folder (its own is only its settings).
       pathOf: (location) => switch (_workspace.multiRootAt(location)) {
-        final multi? =>
-          multi.rawFolders.firstOrNull ?? RemoteLocation.pathOf(location),
+        final multi? => multi.folders.firstOrNull ?? location,
         null => RemoteLocation.pathOf(location),
       },
       // New Terminal there asks which of them.
       foldersOf: (location) =>
-          _workspace.multiRootAt(location)?.rawFolders ?? const [],
+          _workspace.multiRootAt(location)?.folders ?? const [],
     )..onLastClosed = _focusCurrentChat,
     _ => null,
   }?..addListener(_terminalsChanged);
@@ -673,6 +677,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     WindowControls.handleWindowEvents(_viewId);
     // What signing in to a host asks, asked here.
     SshHosts.instance.passwords.ask = _askSshPassword;
+    KernelPluginManager.currentChanges.addListener(_syncPluginPromptHandler);
+    _syncPluginPromptHandler();
     // The servers saved with the host picker's form.
     SshHosts.instance.savedServers = () => _workspace.sshServers;
     // Only the currently viewed remote host may pop an interactive sign-in
@@ -724,6 +730,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ImageTools.start();
       // The calls kept and the models' prices, for agents.
       UsageTools.start();
+      // Agent plugins: skill and management tools, for agents.
+      PluginTools.start();
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
       LocalTools.start(l10n: () => context.l10n);
@@ -901,13 +909,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   void _syncWorkspaceFolders() {
     for (final MapEntry(key: folder, value: space) in _ideSpaces.entries) {
       if (_workspace.multiRootAt(folder) case final multi?) {
-        space.roots = multi.rawFolders;
+        space.roots = multi.folders;
       } else if (space.projectFolder) {
         space.roots = const [];
       }
     }
     for (final multi in _workspace.workspaces) {
-      _sidePanel.setRoots(RemoteLocation.pathOf(multi.path), multi.rawFolders);
+      _sidePanel.setRoots(multi.path, multi.folders);
     }
     // Those folders were taken out of too, theirs alone again.
     final added = {..._workspace.projectsWithFolders};
@@ -926,16 +934,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// Create Workspace...: asks for its name and folders, then opens it in
   /// the IDE ([inIde]) or has a new agent work in it.
   Future<void> _createWorkspace({bool inIde = false}) async {
-    final host = inIde
-        ? RemoteLocation.hostOf(_ideFolder)
-        : _workspace.sidebarAllHosts
-        ? _workspace.current?.project.host
-        : _workspace.sidebarHost;
-    final made = await showWorkspaceDialog(
-      context,
-      workspace: _workspace,
-      host: host,
-    );
+    final made = await showWorkspaceDialog(context, workspace: _workspace);
     if (made == null || !mounted) return;
     if (inIde) {
       _openIdeFolder(made.path);
@@ -944,13 +943,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     }
   }
 
-  /// Add Folder to Workspace...: one picked on the project's host, added
+  /// Add Folder to Workspace...: one picked in the file manager, added
   /// to the workspace, or to the project's folder.
   Future<void> _addWorkspaceFolder(String location) async {
-    final path = await pickWorkspaceFolder(
-      context,
-      host: RemoteLocation.hostOf(location),
-    );
+    final path = await WindowControls.pickDirectory();
     if (path == null || !mounted) return;
     _workspace.addFolder(location, path);
   }
@@ -1121,11 +1117,33 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       ? showSshPasswordDialog(context, prompt, keepable: keepable)
       : null;
 
+  KernelPluginManager? _pluginPromptManager;
+
+  void _syncPluginPromptHandler() {
+    final next = KernelPluginManager.current;
+    if (identical(_pluginPromptManager, next)) return;
+    if (_pluginPromptManager case final previous?
+        when previous.promptInputHandler == _askPluginPrompt) {
+      previous.promptInputHandler = null;
+    }
+    _pluginPromptManager = next;
+    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+  }
+
+  Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
+      mounted ? showPluginPromptDialog(context, request) : null;
+
   @override
   void dispose() {
     if (_taskScheduler != null) ScheduledTools.unregister();
     _taskScheduler?.dispose();
     unawaited(_sleepPrevention?.dispose());
+    KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
+    if (_pluginPromptManager case final manager?
+        when manager.promptInputHandler == _askPluginPrompt) {
+      manager.promptInputHandler = null;
+    }
+    _pluginPromptManager = null;
     _sessionLinks.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
@@ -1159,9 +1177,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       git.dispose();
     }
     _drag.dispose();
-    if (_dragging) {
-      GestureBinding.instance.pointerRouter.removeGlobalRoute(_routeResize);
-    }
     _width.dispose();
     _looseChatFolder.dispose();
     _ideHistory.dispose();
@@ -1333,6 +1348,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           _workspace.paneTabs = !_workspace.paneTabs,
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
+      if (widget.customizations != null) _pluginsCommand: _showPlugins,
       if (widget.customizations != null) _customizeCommand: _showCustomize,
       if (StashController.current != null) _stashCommand: _showStash,
       if (current != null) ...{
@@ -1600,32 +1616,93 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
   // --- Search and Customize ---------------------------------------------------
 
+  /// Plugins' command, for the palette.
+  static const _pluginsCommand = 'baocode.chat.plugins';
+
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
   /// Claude Code's customizations show in place of the chat.
   bool _customizing = false;
-  CustomizationKind _customizeKind = CustomizationKind.plugins;
+  CustomizationKind _customizeKind = CustomizationKind.skills;
   final GlobalKey<CustomizeViewState> _customizeKey = GlobalKey();
+
+  /// The plugins manager shows in place of the chat.
+  bool _pluginsOpen = false;
+  String? _selectedPluginId;
+  final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
 
   /// The customizations of each remote host the sidebar has been on.
   final Map<String, CustomizationStore> _hostCustomizations = {};
 
   void _showCustomize([CustomizationKind? kind]) {
+    if (kind == CustomizationKind.plugins) {
+      _showPlugins();
+      return;
+    }
+    if (widget.customizations == null) return;
     _closeDrawer();
-    if (kind != null) _customizeKey.currentState?.show(kind);
+    if (kind != null) {
+      _customizeKey.currentState?.show(kind);
+    }
     setState(() {
       _customizing = true;
       _stashing = false;
+      _pluginsOpen = false;
       _scheduling = false;
       if (kind != null) _customizeKind = kind;
     });
   }
 
-  /// The conversations show again, in place of Customize or the stashes.
+  /// Shows the plugins manager, optionally focusing [pluginId].
+  void _showPlugins({String? pluginId}) {
+    if (widget.customizations == null) return;
+    _closeDrawer();
+    _pluginsKey.currentState?.selectPlugin(pluginId);
+    setState(() {
+      _pluginsOpen = true;
+      _customizing = false;
+      _stashing = false;
+      _scheduling = false;
+      _selectedPluginId = pluginId;
+    });
+  }
+
+  /// Opens a new local chat pre-filled with a prompt to build a custom plugin.
+  void _createPluginWithChat() {
+    final prompt = context.l10n.pluginsCreatePrompt;
+    final current = (_agentThread ?? _workspace.current)?.project;
+    final project = switch (current) {
+      final local?
+          when !RemoteLocation.isRemote(local.path) &&
+              !_workspace.isHidden(local) =>
+        local,
+      _ =>
+        _workspace.sidebarProjectsOn(null).firstOrNull ??
+            _workspace.projects
+                .where((item) => !RemoteLocation.isRemote(item.path))
+                .firstOrNull,
+    };
+    if (project == null) {
+      if (WindowControls.canPickDirectory) unawaited(_openFolder());
+      return;
+    }
+    _closeDrawer();
+    _closeCustomize();
+    final thread = _workspace.create(project: project);
+    final draft = thread.session.draft;
+    if ((draft.content ?? '').trim().isEmpty && draft.pendingMessage == null) {
+      draft.restore(prompt, const []);
+    }
+    _focusChat(thread);
+  }
+
+  /// The conversations show again, in place of Plugins, Customize or the stashes.
   void _closeCustomize() {
-    if (_customizing || _stashing || _scheduling) {
-      setState(() => _customizing = _stashing = _scheduling = false);
+    if (_replacingChat) {
+      setState(
+        () => _customizing = _stashing = _pluginsOpen = _scheduling = false,
+      );
     }
   }
 
@@ -1640,7 +1717,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing || _scheduling;
+  bool get _replacingChat =>
+      _customizing || _stashing || _pluginsOpen || _scheduling;
 
   SleepPrevention? _sleepPrevention;
   TaskScheduler? _taskScheduler;
@@ -1659,7 +1737,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     _closeDrawer();
     setState(() {
       _scheduling = true;
-      _customizing = _stashing = false;
+      _customizing = _stashing = _pluginsOpen = false;
     });
   }
 
@@ -1671,6 +1749,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     setState(() {
       _stashing = true;
       _customizing = false;
+      _pluginsOpen = false;
       _scheduling = false;
       _stashShown = id;
     });
@@ -1693,7 +1772,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       project.root,
       pathContext: RemoteLocation.pathsOf(project.path),
     ),
-  )..roots = _workspace.multiRootAt(project.path)?.rawFolders;
+  )..roots = _workspace.multiRootAt(project.path)?.folders;
 
   final Map<String, FileMentions> _fileMentions = {};
 
@@ -1783,9 +1862,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       if (command == null) return null;
       return PaletteAction(
         id: id,
-        label: id == _customizeCommand
-            ? l10n.sidebarCustomize
-            : localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        label: switch (id) {
+          _pluginsCommand => l10n.sidebarPlugins,
+          _customizeCommand => l10n.sidebarCustomize,
+          _ => localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
+        },
         icon: icon,
         keybinding: ChatKeys.keyLabel(id, ChatKeys.chatLayout),
         run: command,
@@ -1794,6 +1875,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
 
     return [
       ?action(ChatCommandIds.newChat, Codicons.add),
+      ?action(_pluginsCommand, Codicons.extensions),
       ?action(_customizeCommand, Codicons.plug),
       ?action(openSettingsCommandId, Codicons.settingsGear),
       ?action(openKeybindingsCommandId, Codicons.keyboard),
@@ -1846,12 +1928,13 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
       if (widget.customizations != null)
         for (final kind in CustomizationKind.values)
-          PaletteAction(
-            id: 'customize.${kind.name}',
-            label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
-            icon: kind.icon,
-            run: () => _showCustomize(kind),
-          ),
+          if (kind != CustomizationKind.plugins)
+            PaletteAction(
+              id: 'customize.${kind.name}',
+              label: '${l10n.customizeTitle}: ${kind.label(l10n)}',
+              icon: kind.icon,
+              run: () => _showCustomize(kind),
+            ),
     ];
   }
 
@@ -2777,7 +2860,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   bool get _autoSaveOn =>
       switch (widget.settings?.files?.settings['files.autoSave']) {
         final String mode => mode != 'off',
-        _ => true,
+        _ => false,
       };
 
   /// [_autoSaveOn] as the File menus last showed it.
@@ -2791,19 +2874,19 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (!first && mounted) setState(() {});
   }
 
-  /// Toggle Auto Save: explicit `off` when on, otherwise the default
-  /// `afterDelay` (the setting removed).
+  /// Toggle Auto Save, as VS Code's: `afterDelay` when off, else off (the
+  /// setting removed, off being its default).
   void _toggleAutoSave() {
     final settings = widget.settings?.files?.settings;
     if (settings == null) return;
     unawaited(
-      settings.update('files.autoSave', _autoSaveOn ? 'off' : null).catchError((
-        Object error,
-      ) {
-        // A settings file that does not parse is left as it is; its
-        // error is shown.
-        debugPrint('files.autoSave not kept: $error');
-      }),
+      settings
+          .update('files.autoSave', _autoSaveOn ? null : 'afterDelay')
+          .catchError((Object error) {
+            // A settings file that does not parse is left as it is; its
+            // error is shown.
+            debugPrint('files.autoSave not kept: $error');
+          }),
     );
   }
 
@@ -3205,15 +3288,24 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
             ],
           ),
         );
-        // The model picker's Manage Models… opens the settings.
+        // The side panel explorer's uploads and downloads show their
+        // progress in the window's toasts.
+        final scoped = IdeNotificationsScope(
+          notifications: _notifications,
+          child: SessionLinks(host: _sessionLinks, child: content),
+        );
+        // The model picker's Manage Models… opens the settings; Manage Plugins…
+        // opens Plugins when customizations are mounted.
         return SettingsOpener(
           open: (section) => unawaited(openSettings(section)),
-          // The side panel explorer's uploads and downloads show their
-          // progress in the window's toasts.
-          child: IdeNotificationsScope(
-            notifications: _notifications,
-            child: SessionLinks(host: _sessionLinks, child: content),
-          ),
+          child: widget.customizations == null
+              ? scoped
+              : CustomizeOpener(
+                  open: (kind, {pluginId}) => kind == CustomizationKind.plugins
+                      ? _showPlugins(pluginId: pluginId)
+                      : _showCustomize(kind),
+                  child: scoped,
+                ),
         );
       },
     );
@@ -3329,10 +3421,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
                 ? () => unawaited(_addWorkspaceFolder(path))
                 : null,
             onRemoveFolder: _workspace.canAddFolders(path)
-                ? (folder) => _workspace.removeFolder(
-                    path,
-                    RemoteLocation.of(RemoteLocation.hostOf(path), folder),
-                  )
+                ? (folder) => _workspace.removeFolder(path, folder)
                 : null,
             onOpenRecent: (folder) =>
                 _openIdeFolder(folder, held: _newWindowHeld),
@@ -3619,7 +3708,6 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// cursor everywhere, and no hover effects under it.
   static const _resizeCursorLayer = MouseRegion(
     cursor: SystemMouseCursors.resizeColumn,
-    hitTestBehavior: HitTestBehavior.translucent,
   );
 
   /// On the window's own color: over the system's material (see
@@ -3676,6 +3764,10 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         final tips? when _main => FeatureTipsEntry(controller: tips),
         _ => null,
       },
+      onPlugins: agent != null || widget.customizations == null
+          ? null
+          : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
+      pluginsOpen: _pluginsOpen,
       onCustomize: agent != null || widget.customizations == null
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
@@ -3724,9 +3816,8 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
               final first? => widget.languagesFor?.call(first),
               null => null,
             },
-            roots: multi.rawFolders,
-            gitOf: (folder) =>
-                widget.gitFor?.call(RemoteLocation.of(host.name, folder)),
+            roots: multi.folders,
+            gitOf: (folder) => widget.gitFor?.call(folder),
             repositoryDetection: _repositoryDetection(host),
             openWorktree: (path) =>
                 widget.gitFor?.call(RemoteLocation.of(host.name, path)),
@@ -3942,19 +4033,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   /// [_reloadedElsewhere]).
   final Expando<ChatSession> _chatSessions = Expando();
 
-  // A resize may lose its release when the window loses the pointer.
-  void _routeResize(PointerEvent event) {
-    if (event is PointerDownEvent ||
-        (event.kind == PointerDeviceKind.mouse &&
-            (event is PointerHoverEvent || event is PointerMoveEvent) &&
-            event.buttons & kPrimaryMouseButton == 0)) {
-      _endDrag();
-    }
-  }
-
   void _endDrag() {
-    if (!_dragging) return;
-    GestureBinding.instance.pointerRouter.removeGlobalRoute(_routeResize);
     setState(() {
       _dragging = false;
       _dragOrigin = null;
@@ -3973,19 +4052,15 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         // From the press, not from where the drag was recognized, so the
         // border stays under the pointer.
         dragStartBehavior: DragStartBehavior.down,
-        onHorizontalDragStart: (details) {
-          GestureBinding.instance.pointerRouter.addGlobalRoute(_routeResize);
-          setState(() {
-            _dragging = true;
-            _dragOrigin = (x: details.globalPosition.dx, width: _shownWidth);
-          });
-        },
+        onHorizontalDragStart: (details) => setState(() {
+          _dragging = true;
+          _dragOrigin = (x: details.globalPosition.dx, width: _shownWidth);
+        }),
         // Where the pointer is relative to where it was pressed, not the
         // sum of the moves: past the min or max the border waits there, and
         // follows again only once the pointer is back at it.
         onHorizontalDragUpdate: (details) {
-          final origin = _dragOrigin;
-          if (origin == null) return;
+          final origin = _dragOrigin!;
           // At the window's right, it grows as its left edge goes left.
           final moved = details.globalPosition.dx - origin.x;
           _width.value = (origin.width + (_sidebarAtRight ? -moved : moved))
@@ -4589,11 +4664,14 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       colorize: _colorizeCode,
       // The files page's search runs where the IDE's does: a workspace's
       // folders each, a remote project's there, a local one here.
-      searchEngine: (root, query) {
-        final search = files is IdeHostFiles ? files.searchText : ideSearchText;
-        return multi == null
-            ? search(root, query)
-            : IdeWorkbench.searchRoots(multi.rawFolders, query, search);
+      searchEngine: (root, query) => switch (files) {
+        final IdeHostFiles host => host.searchText(root, query),
+        _ when multi != null => IdeWorkbench.searchRoots(
+          multi.folders,
+          query,
+          ideSearchText,
+        ),
+        _ => ideSearchText(root, query),
       },
       onOpenInIde: (request) => _openRequestInIde(thread, request),
       // With its IDE's language servers.
@@ -4616,7 +4694,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           ideClaudeCommitMessage(prompt, cancel: cancel, location: location),
       notifications: _notifications,
       workspaceName: multi?.name,
-      roots: multi?.rawFolders ?? const [],
+      roots: multi?.folders ?? const [],
       repositories: _shownRepositories(
         thread,
         multi == null
@@ -4637,10 +4715,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
           : () => unawaited(_addWorkspaceFolder(location)),
       onRemoveFolder: multi == null
           ? null
-          : (folder) => _workspace.removeFolder(
-              location,
-              RemoteLocation.of(multi.host, folder),
-            ),
+          : (folder) => _workspace.removeFolder(location, folder),
       titleBarInset: titleBarInset,
       leading: leading,
       windowTitleBar: windowTitleBar,
@@ -4657,10 +4732,7 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
     if (gitFor == null) return const [];
     return [
       for (final folder in multi.folders)
-        (
-          RemoteLocation.pathOf(folder),
-          _sidePanelGits[folder] ??= gitFor(folder),
-        ),
+        (folder, _sidePanelGits[folder] ??= gitFor(folder)),
     ];
   }
 
@@ -4929,8 +5001,16 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
   static List<String> _shownImageRoots(String location, p.Context paths) {
     final host = ProjectHost.of(location);
     if (host is LocalHost) {
+      final dataPath = DataDirectory.current.path;
       return [
-        if (agyLocalBrainDir() case final brain? when brain.isNotEmpty) brain,
+        if (!kIsWeb && dataPath.isNotEmpty)
+          paths.join(
+            dataPath,
+            'antigravity',
+            'home',
+            'antigravity-cli',
+            'brain',
+          ),
         DataDirectory.current.imagesDir,
         ...tempFolderRoots,
       ];
@@ -5129,6 +5209,11 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         ),
       );
     }
+    if (_pluginsOpen) {
+      if (widget.customizations case final store?) {
+        return _footless(_buildPlugins(store, showToggle: showToggle));
+      }
+    }
     if (_stashing) {
       if (StashController.current case final stash?) {
         return _footless(_buildStash(stash, showToggle: showToggle));
@@ -5205,6 +5290,34 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
       leading: null,
       titleBarInset: 12.0,
       onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      island: AppColors.conversationSurface,
+    );
+  }
+
+  /// Plugins, in place of the conversations, under the window's title bar.
+  Widget _buildPlugins(CustomizationStore store, {required bool showToggle}) {
+    final host = _workspace.sidebarHost;
+    final projects = _workspace.sidebarProjectsOn(host);
+    final project = _paletteProject;
+    return PluginsView(
+      key: _pluginsKey,
+      store: host == null
+          ? store
+          : _hostCustomizations[host] ??= CustomizationStore(
+              disk: RemoteCustomizationDisk(SshHosts.instance[host]),
+            ),
+      host: host == null ? null : _workspace.hostLabel(host),
+      projects: projects,
+      project: project != null && projects.contains(project)
+          ? project
+          : projects.firstOrNull,
+      pluginId: _selectedPluginId,
+      onClose: _closeCustomize,
+      onOpenFile: (path) => _openIdeFiles([path], local: host == null),
+      onCreateWithChat: host == null ? _createPluginWithChat : null,
+      showTitleBar: false,
+      leading: null,
+      titleBarInset: 12.0,
       island: AppColors.conversationSurface,
     );
   }
@@ -5801,9 +5914,9 @@ class _WorkbenchState extends State<Workbench> implements WindowDelegate {
         final tab? => OpenEditor(tab.path),
         null => null,
       },
+      SidePanelSection.browser ||
       SidePanelSection.terminal ||
       SidePanelSection.usage ||
-      SidePanelSection.browser ||
       SidePanelSection.ports ||
       SidePanelSection.plan => null,
     };

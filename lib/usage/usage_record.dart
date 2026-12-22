@@ -345,6 +345,7 @@ class UsageCall {
     this.cacheWrite = 0,
     this.cacheWriteLong = 0,
     this.reasoning = 0,
+    this.costUsd,
     this.stopReason,
     this.context,
     this.messages = 0,
@@ -442,6 +443,9 @@ class UsageCall {
 
   /// Of [output], the reasoning (where the upstream tells it).
   final int reasoning;
+
+  /// Explicit cost reported directly by the upstream/plugin, in USD.
+  final double? costUsd;
   final String? stopReason;
 
   /// What filled its context.
@@ -549,6 +553,7 @@ class UsageCall {
     if (cacheWrite > 0) 'cw': cacheWrite,
     if (cacheWriteLong > 0) 'cw1': cacheWriteLong,
     if (reasoning > 0) 'rt': reasoning,
+    'usd': ?costUsd,
     'sr': ?stopReason,
     if (context?.toJson() case final context? when context.isNotEmpty)
       'cx': context,
@@ -645,6 +650,10 @@ class UsageCall {
       cacheWrite: count('cw'),
       cacheWriteLong: count('cw1'),
       reasoning: count('rt'),
+      costUsd: switch (json['usd']) {
+        final num value when value.isFinite && value >= 0 => value.toDouble(),
+        _ => null,
+      },
       stopReason: text('sr'),
       context: UsageContext.fromJson(json['cx'], shapes: shapes),
       messages: count('nm'),
@@ -711,6 +720,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    costUsd: costUsd,
     stopReason: stopReason,
     messages: messages,
     toolCount: toolCount,
@@ -756,6 +766,7 @@ class UsageCall {
         cacheWrite: cacheWrite,
         cacheWriteLong: cacheWriteLong,
         reasoning: reasoning,
+        costUsd: costUsd,
         stopReason: stopReason,
         context: context,
         messages: messages,
@@ -810,6 +821,7 @@ class UsageCall {
     cacheWrite: cacheWrite,
     cacheWriteLong: cacheWriteLong,
     reasoning: reasoning,
+    costUsd: costUsd,
     stopReason: stopReason,
     context: context,
     messages: messages,

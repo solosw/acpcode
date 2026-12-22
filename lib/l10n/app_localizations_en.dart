@@ -7297,7 +7297,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarSearch => 'Search';
 
   @override
-  String get sidebarCustomize => 'Plugins';
+  String get sidebarCustomize => 'Skills';
 
   @override
   String get sidebarOpenProject => 'Open Project';
@@ -7357,13 +7357,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get paletteHintChangeFilter => 'Change Filter';
 
   @override
-  String get customizeTitle => 'Plugins';
+  String get customizeTitle => 'Customize';
 
   @override
   String get customizeSearchPlaceholder => 'Search plugins, skills, MCPs…';
 
   @override
-  String get customizeKindPlugins => 'Installed';
+  String get customizeKindPlugins => 'Plugins';
 
   @override
   String get customizeKindMcps => 'MCPs';
@@ -7396,7 +7396,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get customizeScopeLocal => 'Local';
 
   @override
-  String get customizeScopePlugin => 'Core & Runtime';
+  String get customizeScopePlugin => 'Installed';
 
   @override
   String get customizeUserOnly => 'User only';
@@ -7412,7 +7412,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeUnsupported =>
-      'Managing plugins requires the desktop app.';
+      'Customizing Claude Code needs the desktop app.';
 
   @override
   String get customizeSave => 'Save';
@@ -7430,7 +7430,8 @@ class AppLocalizationsEn extends AppLocalizations {
   String get customizeEdit => 'Edit';
 
   @override
-  String get customizeReadOnly => 'Read only: managed automatically.';
+  String get customizeReadOnly =>
+      'Read only: Claude Code keeps this file itself.';
 
   @override
   String get customizeEnabled => 'Enabled';
@@ -7440,13 +7441,13 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      'Not loaded: this is a link the system cannot follow. Install the plugin folder directly, or recreate the link.';
+      'Not loaded: this is a link the system cannot follow. Install the skill as a real folder, or link it again.';
 
   @override
   String get customizeBack => 'Back';
 
   @override
-  String get customizeClose => 'Close Plugins';
+  String get customizeClose => 'Close Customize';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -7510,7 +7511,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get customizeEmptyPlugins =>
-      'No runtime plugins loaded. Built-in kernel plugins load automatically on desktop, or install one from a local folder.';
+      'None installed. Install plugins with /plugin in Claude Code.';
 
   @override
   String get pluginsTabOfficial => 'Official';
@@ -8815,7 +8816,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get updatesSettingsDescription =>
-      'BaoCode looks for new versions on GitHub.';
+      'BaoCode looks for new versions on baocode.dev.';
 
   @override
   String get updateCurrentVersion => 'Current Version';
@@ -10825,11 +10826,11 @@ class AppLocalizationsEn extends AppLocalizations {
   String get builtinCoreCopiedDefault => 'Copied';
 
   @override
-  String get settingsSectionCustomize => 'Plugins';
+  String get settingsSectionCustomize => 'Customize';
 
   @override
   String get settingsCustomizeKeywords =>
-      'plugins skills kernels subagents rules commands agents claude memory hooks mcp official';
+      'skills subagents rules commands agents claude memory hooks mcp plugins';
 
   @override
   String get stashTitle => 'Stash';
@@ -11523,11 +11524,11 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get settingsAccountsKeywords =>
-      'GitHub GitLab Gitee Gitea sign in login token issue pull request merge request HTTP';
+      'GitHub GitLab sign in login token issue pull request merge request';
 
   @override
   String get accountsDescription =>
-      'Sign in to GitHub, GitLab, Gitee or Gitea to see the state of the issues and pull requests linked in Stash, import issues as stashes, and reply to them once you confirm.';
+      'Sign in to GitHub, GitLab or Gitee to see the state of the issues and pull requests linked in Stash, import issues as stashes, and reply to them once you confirm.';
 
   @override
   String get accountsSignedIn => 'Signed in';
@@ -11537,7 +11538,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get accountsKeptLocally =>
-      'Tokens are kept in this computer\'s keychain and are sent only to the GitHub, GitLab, Gitee or Gitea they are for. Nothing is posted without your confirmation.';
+      'Tokens are kept in this computer\'s keychain and are sent only to the GitHub, GitLab or Gitee they are for. Nothing is posted without your confirmation.';
 
   @override
   String get accountsGitHubHosts =>
@@ -14873,7 +14874,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ustatRecordDescription =>
-      'Claude Code calls are read from its output or custom-upstream proxy. Calls by other agents through the local model gateway are also recorded, with the client identified from request headers when available. Applies to new calls.';
+      'Claude Code\'s own calls are read from what it prints; sessions on a custom upstream go through BaoCode\'s local proxy, which keeps each call. Applies to agents started from now on.';
 
   @override
   String get ustatRecordOffDescription =>
@@ -16400,4 +16401,651 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ Switch · ↵ Connect';
+
+  @override
+  String get scmRefreshCurrentRepository => 'Refresh Current Repository Status';
+
+  @override
+  String get scmRescanProjectRepositories => 'Rescan Project Repositories';
+
+  @override
+  String get scmRescanningProjectRepositories =>
+      'Scanning project repositories…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      'Find Git repositories in the open project folders and update the repository list.';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'Found $count new repositories.',
+      one: 'Found 1 new repository.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => 'Repository list is up to date.';
+
+  @override
+  String get scmRescanRepositoriesUpdated => 'Repository list updated.';
+
+  @override
+  String get scmRescanRepositoriesNone => 'No Git repositories found.';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return 'Could not rescan project repositories: $error';
+  }
+
+  @override
+  String get sidebarPlugins => 'Plugins';
+
+  @override
+  String get modelPickerBuiltin => 'Built-in';
+
+  @override
+  String get modelPickerManagePlugins => 'Manage Plugins…';
+
+  @override
+  String get modelPickerDefaultModel => 'Default';
+
+  @override
+  String get modelPickerLoadingModels => 'Loading models…';
+
+  @override
+  String get modelPickerConfigurePlugin => 'Configure plugin…';
+
+  @override
+  String get pluginsInstallButton => 'Install plugin';
+
+  @override
+  String get pluginsUnsupported =>
+      'Plugins are only available on the desktop app.';
+
+  @override
+  String get pluginsSectionInstalled => 'Installed';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code Extensions';
+
+  @override
+  String get pluginsSectionAvailable => 'Available';
+
+  @override
+  String get pluginsEmptyInstalled => 'No plugins installed yet.';
+
+  @override
+  String get pluginsEmptyDetailTitle => 'Select a plugin';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      'Pick a plugin from the list to inspect or configure it, or install one from GitHub, npm, or a local folder.';
+
+  @override
+  String get pluginsCatalogLoading => 'Loading available plugins…';
+
+  @override
+  String get pluginsCatalogEmpty => 'No plugins available right now.';
+
+  @override
+  String get pluginsNoMatches => 'No plugins match your search.';
+
+  @override
+  String get pluginsSourceOfficial => 'Official';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => 'Local link';
+
+  @override
+  String get pluginsSourceLocal => 'Local';
+
+  @override
+  String get pluginsCliReady => 'Ready';
+
+  @override
+  String get pluginsCliNotFound => 'CLI not found';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI Status & Setup';
+
+  @override
+  String get pluginsCliInstallLabel => 'Install command';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return 'Executable: $path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => 'Open homepage';
+
+  @override
+  String get pluginsCliLoginHintLabel => 'Sign in';
+
+  @override
+  String get pluginsHealthReady => 'Healthy';
+
+  @override
+  String get pluginsHealthStarting => 'Starting';
+
+  @override
+  String get pluginsHealthIdle => 'Idle';
+
+  @override
+  String get pluginsHealthFailed => 'Error';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return 'Enable $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => 'Configuration';
+
+  @override
+  String get pluginsConfigSaved => 'Saved';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field must be a valid number.';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => 'Select…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => 'Saved — leave blank to keep';
+
+  @override
+  String get pluginsSecretClearedHint => 'Will be removed on save';
+
+  @override
+  String get pluginsSecretClear => 'Clear';
+
+  @override
+  String get pluginsActionCheckStatus => 'Check status';
+
+  @override
+  String get pluginsActionCheckingStatus => 'Checking status…';
+
+  @override
+  String get pluginsActionReload => 'Reload';
+
+  @override
+  String get pluginsActionReloading => 'Reloading…';
+
+  @override
+  String get pluginsActionUpdating => 'Updating…';
+
+  @override
+  String get pluginsActionLogs => 'Logs';
+
+  @override
+  String get pluginsActionUninstall => 'Uninstall';
+
+  @override
+  String get pluginsActionUninstalling => 'Uninstalling…';
+
+  @override
+  String get pluginsCopied => 'Copied';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => 'Native';
+
+  @override
+  String get pluginsCapabilitiesHeading => 'Capabilities';
+
+  @override
+  String get pluginsInstall => 'Install';
+
+  @override
+  String get pluginsStageRuntime => 'Preparing runtime…';
+
+  @override
+  String get pluginsStageFetching => 'Downloading plugin…';
+
+  @override
+  String get pluginsStageExtracting => 'Extracting files…';
+
+  @override
+  String get pluginsStageDependencies => 'Installing dependencies…';
+
+  @override
+  String get pluginsStageInstalling => 'Finalizing installation…';
+
+  @override
+  String get pluginsStageDone => 'Done';
+
+  @override
+  String get pluginsRuntimeError => 'Plugin runtime could not be prepared.';
+
+  @override
+  String get pluginsErrorGeneric => 'Something went wrong. Please try again.';
+
+  @override
+  String get pluginsInstallDialogTitle => 'Install Plugin';
+
+  @override
+  String get pluginsInstallSourceLabel => 'Plugin source';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo, npm:pkg, or /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      'Supports GitHub URLs (including /tree/<ref>/<subdir>), github:owner/repo[/subdir][#ref], npm:package, and local folders.';
+
+  @override
+  String get pluginsInstallBrowseFolder => 'Choose folder…';
+
+  @override
+  String get pluginsConfigBrowseFile => 'Choose file…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return 'Source: $source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => 'Link local folder (for development)';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      'This plugin will run on your computer with your current user permissions. Automatic install scripts are disabled. Only install plugins from sources you trust.';
+
+  @override
+  String get pluginsInstallTrustCheckbox => 'I trust this source';
+
+  @override
+  String get pluginsInstallTrustAndInstall => 'Trust & Install';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name Logs';
+  }
+
+  @override
+  String get pluginsLogsEmpty =>
+      'No logs have been recorded for this plugin yet.';
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return 'Removes $name and stops its running process if active.';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return 'Unlinks $name and stops its running process if active. Your source folder on disk will not be deleted.';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData =>
+      'Also remove plugin data and saved settings';
+
+  @override
+  String get pluginsClose => 'Close Plugins';
+
+  @override
+  String get pluginsCreateWithChat => 'Build with Chat';
+
+  @override
+  String get pluginsCreatePrompt =>
+      'Help me build and connect a new BaoCode plugin for ';
+
+  @override
+  String get pluginsSearchPlaceholder => 'Search plugins…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      'Showing Claude Code extensions on this remote host. Agent plugins are managed on this computer.';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => 'Extend BaoCode with plugins';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      'Pick a plugin from the list to inspect or install it, add one from GitHub, npm, or a local folder, or build your own in chat.';
+
+  @override
+  String get pluginsSignIn => 'Sign in';
+
+  @override
+  String get pluginsPromptConfirm => 'Confirm';
+
+  @override
+  String get pluginsPromptShowSecret => 'Show';
+
+  @override
+  String get pluginsPromptHideSecret => 'Hide';
+
+  @override
+  String get pluginsStatusHeading => 'Status';
+
+  @override
+  String get pluginsStatusLoading => 'Loading status…';
+
+  @override
+  String get pluginsStatusEmpty => 'No status reported yet.';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return 'Updated $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => 'No usage data yet.';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '$percent% left';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return 'Resets $time';
+  }
+
+  @override
+  String get pluginsActionsHeading => 'Actions';
+
+  @override
+  String get pluginsActionRunning => 'Running…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return 'Confirm $action';
+  }
+
+  @override
+  String get pluginsActionCancelled => 'Action cancelled.';
+
+  @override
+  String get pluginsActionFailed => 'Action failed.';
+
+  @override
+  String get pluginsBundledHeading => 'Included';
+
+  @override
+  String get pluginsBundledSkills => 'Skills';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count MCP servers',
+      one: '1 MCP server',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => 'General';
+
+  @override
+  String get pluginsRemoteSupported => 'Remote';
+
+  @override
+  String get pluginsCapSwarm => 'Multi-agent swarm';
+
+  @override
+  String get pluginsCapSubagents => 'Subagents';
+
+  @override
+  String get pluginsCapQuota => 'Quota';
+
+  @override
+  String get pluginsCapAccounts => 'Multi-account';
+
+  @override
+  String get pluginsAccountUse => 'Use';
+
+  @override
+  String get pluginsAccountActive => 'Active';
+
+  @override
+  String get pluginsAccountRenameTitle => 'Rename account';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => 'Account label';
+
+  @override
+  String get pluginsAccountMoveUp => 'Move up';
+
+  @override
+  String get pluginsAccountMoveDown => 'Move down';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return 'Remove account \"$label\"? Its stored credentials in BaoCode will be deleted.';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => 'Auxiliary prompts';
+
+  @override
+  String get pluginsCapRemote => 'Remote hosts';
+
+  @override
+  String get pluginsCapAuth => 'Authentication';
+
+  @override
+  String get pluginsCapActions => 'Actions';
+
+  @override
+  String get pluginsCapStatusPanel => 'Status panel';
+
+  @override
+  String get pluginsCapSkills => 'Included skills';
+
+  @override
+  String get pluginsCapMcpServers => 'Included MCP servers';
+
+  @override
+  String get pluginsCapClaudeStream => 'Stream passthrough';
+
+  @override
+  String get pluginsCapModel => 'Models';
+
+  @override
+  String get pluginsCapMode => 'Modes';
+
+  @override
+  String get pluginsCapPermission => 'Permissions';
+
+  @override
+  String get pluginsCapEffort => 'Reasoning effort';
+
+  @override
+  String get pluginsCapContextSize => 'Context size';
+
+  @override
+  String get pluginsCapFast => 'Fast mode';
+
+  @override
+  String get pluginsCapCommands => 'Slash commands';
+
+  @override
+  String get pluginsCapSuggestFiles => 'File mentions';
+
+  @override
+  String get pluginsCapContext => 'Context usage';
+
+  @override
+  String get pluginsCapUsage => 'Usage';
+
+  @override
+  String get pluginsCapUsageLimit => 'Usage limits';
+
+  @override
+  String get pluginsCapBackgroundTasks => 'Background tasks';
+
+  @override
+  String get pluginsCapQueue => 'Message queue';
+
+  @override
+  String get pluginsCapRevertChanges => 'Revert changes';
+
+  @override
+  String get pluginsCapWatchEdits => 'File edits';
+
+  @override
+  String get pluginsCapRewind => 'Rewind';
+
+  @override
+  String get pluginsCapFork => 'Fork session';
+
+  @override
+  String get pluginsCapRename => 'Rename session';
+
+  @override
+  String get pluginsCapImages => 'Images';
+
+  @override
+  String get pluginsCapLoadHistory => 'Session history';
+
+  @override
+  String get pluginsCapMcp => 'MCP servers';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => 'Model switch prompt';
+
+  @override
+  String get pluginsCapModelFallback => 'Model fallback';
+
+  @override
+  String get pluginsCapStartPlans => 'Plan mode';
+
+  @override
+  String get pluginsCapCatalog => 'Sessions';
+
+  @override
+  String get pluginsFilterAll => 'All';
+
+  @override
+  String get pluginsFilterEnabled => 'Enabled';
+
+  @override
+  String get pluginsFilterAvailable => 'Available';
+
+  @override
+  String get pluginsSectionEnabled => 'Enabled';
+
+  @override
+  String get pluginsEmptyEnabled => 'No plugins enabled yet.';
+
+  @override
+  String get pluginsClearSearch => 'Clear search';
+
+  @override
+  String get pluginsCliPrerequisites => 'Prerequisites';
+
+  @override
+  String get pluginsCliToolHeading => 'Command-line tool';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '$binary not found';
+  }
+
+  @override
+  String get pluginsCliRecheck => 'Recheck';
+
+  @override
+  String get pluginsCliSetupGuide => 'Install & sign-in guide';
+
+  @override
+  String get pluginsAdvancedHeading => 'Advanced options';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count options',
+      one: '1 option',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => 'More info';
+
+  @override
+  String get pluginsInfoVersion => 'Version';
+
+  @override
+  String get pluginsInfoSource => 'Source';
+
+  @override
+  String get pluginsInfoHomepage => 'Homepage';
+
+  @override
+  String get pluginsDefaultPathHint => 'Defaults to searching PATH';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return 'Install $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return 'Enabled $name, $binary not found';
+  }
+
+  @override
+  String get pluginsToastConfigure => 'Configure';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return 'Installed $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return 'Uninstalled $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint =>
+      'Allows reading or writing outside the workspace and running commands without restrictions.';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return 'Search $kind…';
+  }
+
+  @override
+  String get customizeSaveIn => 'Save in';
+
+  @override
+  String get customizeReadOnlyShort => 'Read only';
+
+  @override
+  String get mcpConnectionHeading => 'Connection';
+
+  @override
+  String get mcpToolsHeading => 'Tools';
+
+  @override
+  String get stashResetFilters => 'Reset';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
+  }
 }

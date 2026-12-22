@@ -6883,7 +6883,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarSearch => '搜索';
 
   @override
-  String get sidebarCustomize => '插件';
+  String get sidebarCustomize => '技能';
 
   @override
   String get sidebarOpenProject => '打开项目';
@@ -6942,13 +6942,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get paletteHintChangeFilter => '切换筛选';
 
   @override
-  String get customizeTitle => '插件';
+  String get customizeTitle => '自定义';
 
   @override
   String get customizeSearchPlaceholder => '搜索插件、技能、MCP…';
 
   @override
-  String get customizeKindPlugins => '已安装';
+  String get customizeKindPlugins => '插件';
 
   @override
   String get customizeKindMcps => 'MCP';
@@ -6981,7 +6981,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeScopeLocal => '本地';
 
   @override
-  String get customizeScopePlugin => '核心与运行时';
+  String get customizeScopePlugin => '已安装';
 
   @override
   String get customizeUserOnly => '仅用户';
@@ -6996,7 +6996,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeNoMatches => '无匹配项';
 
   @override
-  String get customizeUnsupported => '插件管理需要桌面版应用。';
+  String get customizeUnsupported => '自定义 Claude Code 需要桌面版应用。';
 
   @override
   String get customizeSave => '保存';
@@ -7014,7 +7014,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get customizeEdit => '编辑';
 
   @override
-  String get customizeReadOnly => '只读：此文件由系统自动维护。';
+  String get customizeReadOnly => '只读：此文件由 Claude Code 自行维护。';
 
   @override
   String get customizeEnabled => '已启用';
@@ -7024,13 +7024,13 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get customizeLinkUnreachable =>
-      '未加载：这是个系统无法打开的链接。请把插件装成真实文件夹，或重新创建链接。';
+      '未加载：这是个系统无法打开的链接。请把技能装成真实文件夹，或重新创建链接。';
 
   @override
   String get customizeBack => '返回';
 
   @override
-  String get customizeClose => '关闭插件';
+  String get customizeClose => '关闭自定义';
 
   @override
   String customizeDeleteTitle(String name) {
@@ -7091,7 +7091,7 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String get customizeEmptyPlugins => '未检测到运行时插件。桌面版默认内置核心插件，也可从本地文件夹安装。';
+  String get customizeEmptyPlugins => '还没有安装插件。在 Claude Code 里用 /plugin 安装。';
 
   @override
   String get pluginsTabOfficial => '官方仓库';
@@ -7233,7 +7233,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsActionUpdate => '更新';
 
   @override
-  String get pluginsInstalling => '安装中…';
+  String get pluginsInstalling => '正在安装…';
 
   @override
   String get pluginsSectionUserSkills => '用户插件 · 技能';
@@ -8345,7 +8345,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get updatesSettingsTitle => '更新';
 
   @override
-  String get updatesSettingsDescription => 'BaoCode 会在 GitHub 上检查新版本。';
+  String get updatesSettingsDescription => 'BaoCode 会在 baocode.dev 上检查新版本。';
 
   @override
   String get updateCurrentVersion => '当前版本';
@@ -10258,10 +10258,10 @@ class AppLocalizationsZh extends AppLocalizations {
   String get builtinCoreCopiedDefault => '已复制';
 
   @override
-  String get settingsSectionCustomize => '插件';
+  String get settingsSectionCustomize => '自定义';
 
   @override
-  String get settingsCustomizeKeywords => '插件 技能 内核 子智能体 规则 命令 记忆 钩子 官方仓库 mcp';
+  String get settingsCustomizeKeywords => '技能 子智能体 规则 命令 记忆 钩子 插件 mcp';
 
   @override
   String get stashTitle => 'Stash';
@@ -10937,11 +10937,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsAccountsKeywords =>
-      'GitHub GitLab Gitee Gitea 登录 令牌 token issue PR 合并请求 HTTP';
+      'GitHub GitLab 登录 令牌 token issue PR 合并请求';
 
   @override
   String get accountsDescription =>
-      '登录 GitHub、GitLab、Gitee 或 Gitea 后，Stash 中链接的 issue 和 PR 会显示最新状态，可以把 issue 导入为 Stash，并在你确认后回帖。';
+      '登录 GitHub、GitLab 或 Gitee 后，Stash 中链接的 issue 和 PR 会显示最新状态，可以把 issue 导入为 Stash，并在你确认后回帖。';
 
   @override
   String get accountsSignedIn => '已登录';
@@ -10951,7 +10951,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get accountsKeptLocally =>
-      '令牌只保存在本机钥匙串里，只会发给对应的 GitHub、GitLab、Gitee 或 Gitea。未经你确认，不会发布任何内容。';
+      '令牌只保存在本机钥匙串里，只会发给对应的 GitHub、GitLab 或 Gitee。未经你确认，不会发布任何内容。';
 
   @override
   String get accountsGitHubHosts => 'github.com，或公司的 GitHub Enterprise';
@@ -14126,11 +14126,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get ustatRecordDescription =>
-      'Claude Code 的调用从输出或自定义上游代理记录；其他 agent 经过本地模型网关的调用也会统计，并根据可用的请求头区分客户端。对之后的调用生效。';
+      'Claude Code 自带模型的调用从它的输出读取；使用自定义上游的会话经过 BaoCode 的本地代理记录。对之后启动的会话生效。';
 
   @override
   String get ustatRecordOffDescription =>
-      '开启后会记录每一次模型调用：令牌、缓存、耗时，按对话、子代理、工具细分。';
+      '开启后会记录每一次模型调用：token、缓存、耗时，按对话、子代理、工具细分。';
 
   @override
   String get ustatDetailed => '详细记录';
@@ -15507,4 +15507,627 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteDialogShortcutHint => '↑↓ 切换 · ↵ 连接';
+
+  @override
+  String get scmRefreshCurrentRepository => '刷新当前仓库状态';
+
+  @override
+  String get scmRescanProjectRepositories => '重新扫描项目仓库';
+
+  @override
+  String get scmRescanningProjectRepositories => '正在扫描项目仓库…';
+
+  @override
+  String get scmRescanProjectRepositoriesTooltip =>
+      '重新查找当前项目目录中的 Git 仓库，更新仓库列表。';
+
+  @override
+  String scmRescanRepositoriesFound(int count) {
+    return '发现 $count 个新仓库。';
+  }
+
+  @override
+  String get scmRescanRepositoriesUpToDate => '仓库列表已是最新。';
+
+  @override
+  String get scmRescanRepositoriesUpdated => '仓库列表已更新。';
+
+  @override
+  String get scmRescanRepositoriesNone => '未发现 Git 仓库。';
+
+  @override
+  String scmRescanRepositoriesFailed(String error) {
+    return '无法重新扫描项目仓库：$error';
+  }
+
+  @override
+  String get sidebarPlugins => '插件';
+
+  @override
+  String get modelPickerBuiltin => '内置';
+
+  @override
+  String get modelPickerManagePlugins => '管理插件…';
+
+  @override
+  String get modelPickerDefaultModel => '默认';
+
+  @override
+  String get modelPickerLoadingModels => '正在加载模型…';
+
+  @override
+  String get modelPickerConfigurePlugin => '配置插件…';
+
+  @override
+  String get pluginsInstallButton => '安装插件';
+
+  @override
+  String get pluginsUnsupported => '插件仅在桌面端应用中可用。';
+
+  @override
+  String get pluginsSectionInstalled => '已安装';
+
+  @override
+  String get pluginsSectionExtensions => 'Claude Code 扩展';
+
+  @override
+  String get pluginsSectionAvailable => '可安装';
+
+  @override
+  String get pluginsEmptyInstalled => '尚未安装插件。';
+
+  @override
+  String get pluginsEmptyDetailTitle => '选择一个插件';
+
+  @override
+  String get pluginsEmptyDetailHint =>
+      '从列表中选择一个插件进行查看或配置，或从 GitHub、npm 或本地文件夹安装。';
+
+  @override
+  String get pluginsCatalogLoading => '正在加载可安装插件…';
+
+  @override
+  String get pluginsCatalogEmpty => '暂无可安装的插件。';
+
+  @override
+  String get pluginsNoMatches => '没有匹配搜索条件的插件。';
+
+  @override
+  String get pluginsSourceOfficial => '官方';
+
+  @override
+  String get pluginsSourceGitHub => 'GitHub';
+
+  @override
+  String get pluginsSourceNpm => 'npm';
+
+  @override
+  String get pluginsSourceLocalLink => '本地链接';
+
+  @override
+  String get pluginsSourceLocal => '本地';
+
+  @override
+  String get pluginsCliReady => '就绪';
+
+  @override
+  String get pluginsCliNotFound => '未找到 CLI';
+
+  @override
+  String get pluginsCliSectionHeading => 'CLI 状态与设置';
+
+  @override
+  String get pluginsCliInstallLabel => '安装命令';
+
+  @override
+  String pluginsCliExecutable(String path) {
+    return '可执行文件：$path';
+  }
+
+  @override
+  String get pluginsCliOpenHomepage => '打开主页';
+
+  @override
+  String get pluginsCliLoginHintLabel => '登录提示';
+
+  @override
+  String get pluginsHealthReady => '正常';
+
+  @override
+  String get pluginsHealthStarting => '启动中';
+
+  @override
+  String get pluginsHealthIdle => '空闲';
+
+  @override
+  String get pluginsHealthFailed => '异常';
+
+  @override
+  String pluginsToggleSemantic(String name) {
+    return '启用 $name';
+  }
+
+  @override
+  String get pluginsConfigHeading => '配置';
+
+  @override
+  String get pluginsConfigSaved => '已保存';
+
+  @override
+  String pluginsConfigInvalidNumber(String field) {
+    return '$field 必须是有效的数字。';
+  }
+
+  @override
+  String get pluginsConfigSelectPlaceholder => '请选择…';
+
+  @override
+  String get pluginsSecretSavedPlaceholder => '已保存 — 留空则保持不变';
+
+  @override
+  String get pluginsSecretClearedHint => '保存后将清除';
+
+  @override
+  String get pluginsSecretClear => '清除';
+
+  @override
+  String get pluginsActionCheckStatus => '检查状态';
+
+  @override
+  String get pluginsActionCheckingStatus => '正在检查状态…';
+
+  @override
+  String get pluginsActionReload => '重载';
+
+  @override
+  String get pluginsActionReloading => '正在重载…';
+
+  @override
+  String get pluginsActionUpdating => '正在更新…';
+
+  @override
+  String get pluginsActionLogs => '日志';
+
+  @override
+  String get pluginsActionUninstall => '卸载';
+
+  @override
+  String get pluginsActionUninstalling => '正在卸载…';
+
+  @override
+  String get pluginsCopied => '已复制';
+
+  @override
+  String get pluginsProtocolAcp => 'ACP';
+
+  @override
+  String get pluginsProtocolNative => '原生';
+
+  @override
+  String get pluginsCapabilitiesHeading => '能力';
+
+  @override
+  String get pluginsInstall => '安装';
+
+  @override
+  String get pluginsStageRuntime => '正在准备运行环境…';
+
+  @override
+  String get pluginsStageFetching => '正在下载插件…';
+
+  @override
+  String get pluginsStageExtracting => '正在解压文件…';
+
+  @override
+  String get pluginsStageDependencies => '正在安装依赖…';
+
+  @override
+  String get pluginsStageInstalling => '正在完成安装…';
+
+  @override
+  String get pluginsStageDone => '完成';
+
+  @override
+  String get pluginsRuntimeError => '无法准备插件运行环境。';
+
+  @override
+  String get pluginsErrorGeneric => '操作失败，请重试。';
+
+  @override
+  String get pluginsInstallDialogTitle => '安装插件';
+
+  @override
+  String get pluginsInstallSourceLabel => '插件来源';
+
+  @override
+  String get pluginsInstallSourcePlaceholder =>
+      'github:owner/repo、npm:pkg 或 /path/to/plugin';
+
+  @override
+  String get pluginsInstallSourceHint =>
+      '支持 GitHub URL（含 /tree/<ref>/<subdir>）、github:owner/repo[/subdir][#ref]、npm:package 以及本地文件夹。';
+
+  @override
+  String get pluginsInstallBrowseFolder => '选择文件夹…';
+
+  @override
+  String get pluginsConfigBrowseFile => '选择文件…';
+
+  @override
+  String pluginsInstallSourceSummary(String source) {
+    return '来源：$source';
+  }
+
+  @override
+  String get pluginsInstallLinkLocal => '链接本地文件夹（用于开发）';
+
+  @override
+  String get pluginsInstallUntrustedWarning =>
+      '此插件将以你当前的用户权限在你的计算机上运行。已禁用自动安装脚本。请仅安装来自可信来源的插件。';
+
+  @override
+  String get pluginsInstallTrustCheckbox => '我信任此来源';
+
+  @override
+  String get pluginsInstallTrustAndInstall => '信任并安装';
+
+  @override
+  String pluginsLogsTitle(String name) {
+    return '$name 日志';
+  }
+
+  @override
+  String get pluginsLogsEmpty => '该插件暂无日志记录。';
+
+  @override
+  String pluginsUninstallBody(String name) {
+    return '将移除 $name，若其进程正在运行则会先停止。';
+  }
+
+  @override
+  String pluginsUninstallLinkedBody(String name) {
+    return '将取消链接 $name，若其进程正在运行则会先停止。不会删除你磁盘上的源目录。';
+  }
+
+  @override
+  String get pluginsUninstallDeleteData => '同时删除插件数据与已保存的设置';
+
+  @override
+  String get pluginsClose => '关闭插件';
+
+  @override
+  String get pluginsCreateWithChat => '在对话中创建';
+
+  @override
+  String get pluginsCreatePrompt => '帮我开发并接入一个新的 BaoCode 插件，目标 Agent 是：';
+
+  @override
+  String get pluginsSearchPlaceholder => '搜索插件…';
+
+  @override
+  String get pluginsRemoteOnlyNote =>
+      '当前显示此远程主机上的 Claude Code 扩展。Agent 插件仅在本机管理。';
+
+  @override
+  String get pluginsEmptyWelcomeTitle => '用插件扩展 BaoCode';
+
+  @override
+  String get pluginsEmptyWelcomeBody =>
+      '从列表中选择一个插件进行查看或安装，也可以从 GitHub、npm 或本地文件夹安装，或在对话中创建你自己的插件。';
+
+  @override
+  String get pluginsSignIn => '登录';
+
+  @override
+  String get pluginsPromptConfirm => '确认';
+
+  @override
+  String get pluginsPromptShowSecret => '显示';
+
+  @override
+  String get pluginsPromptHideSecret => '隐藏';
+
+  @override
+  String get pluginsStatusHeading => '状态';
+
+  @override
+  String get pluginsStatusLoading => '正在加载状态…';
+
+  @override
+  String get pluginsStatusEmpty => '暂无状态信息。';
+
+  @override
+  String pluginsStatusUpdatedAt(String time) {
+    return '更新于 $time';
+  }
+
+  @override
+  String get pluginsQuotaEmpty => '暂无用量数据。';
+
+  @override
+  String pluginsQuotaRemaining(int percent) {
+    return '剩余 $percent%';
+  }
+
+  @override
+  String pluginsQuotaResets(String time) {
+    return '$time 重置';
+  }
+
+  @override
+  String get pluginsActionsHeading => '操作';
+
+  @override
+  String get pluginsActionRunning => '正在执行…';
+
+  @override
+  String pluginsActionConfirmTitle(String action) {
+    return '确认$action';
+  }
+
+  @override
+  String get pluginsActionCancelled => '操作已取消。';
+
+  @override
+  String get pluginsActionFailed => '操作失败。';
+
+  @override
+  String get pluginsBundledHeading => '内置资源';
+
+  @override
+  String get pluginsBundledSkills => '技能';
+
+  @override
+  String pluginsBundledMcpServers(int count) {
+    return '$count 个 MCP 服务器';
+  }
+
+  @override
+  String get pluginsConfigOtherGroup => '常规';
+
+  @override
+  String get pluginsRemoteSupported => '支持远程';
+
+  @override
+  String get pluginsCapSwarm => '多 Agent 协作';
+
+  @override
+  String get pluginsCapSubagents => '子 Agent';
+
+  @override
+  String get pluginsCapQuota => '配额';
+
+  @override
+  String get pluginsCapAccounts => '多账号';
+
+  @override
+  String get pluginsAccountUse => '使用';
+
+  @override
+  String get pluginsAccountActive => '当前';
+
+  @override
+  String get pluginsAccountRenameTitle => '重命名账号';
+
+  @override
+  String get pluginsAccountRenamePlaceholder => '账号备注名';
+
+  @override
+  String get pluginsAccountMoveUp => '上移';
+
+  @override
+  String get pluginsAccountMoveDown => '下移';
+
+  @override
+  String pluginsAccountRemoveConfirm(String label) {
+    return '确定移除账号「$label」吗？BaoCode 中保存的该账号凭据将被删除。';
+  }
+
+  @override
+  String get pluginsCapAuxiliary => '辅助提示';
+
+  @override
+  String get pluginsCapRemote => '远程主机';
+
+  @override
+  String get pluginsCapAuth => '身份验证';
+
+  @override
+  String get pluginsCapActions => '操作';
+
+  @override
+  String get pluginsCapStatusPanel => '状态面板';
+
+  @override
+  String get pluginsCapSkills => '内置技能';
+
+  @override
+  String get pluginsCapMcpServers => '内置 MCP 服务器';
+
+  @override
+  String get pluginsCapClaudeStream => '流式透传';
+
+  @override
+  String get pluginsCapModel => '模型';
+
+  @override
+  String get pluginsCapMode => '模式';
+
+  @override
+  String get pluginsCapPermission => '权限';
+
+  @override
+  String get pluginsCapEffort => '推理强度';
+
+  @override
+  String get pluginsCapContextSize => '上下文长度';
+
+  @override
+  String get pluginsCapFast => '快速模式';
+
+  @override
+  String get pluginsCapCommands => '斜杠命令';
+
+  @override
+  String get pluginsCapSuggestFiles => '文件引用';
+
+  @override
+  String get pluginsCapContext => '上下文用量';
+
+  @override
+  String get pluginsCapUsage => '用量';
+
+  @override
+  String get pluginsCapUsageLimit => '用量限额';
+
+  @override
+  String get pluginsCapBackgroundTasks => '后台任务';
+
+  @override
+  String get pluginsCapQueue => '消息队列';
+
+  @override
+  String get pluginsCapRevertChanges => '撤销更改';
+
+  @override
+  String get pluginsCapWatchEdits => '文件编辑';
+
+  @override
+  String get pluginsCapRewind => '回退';
+
+  @override
+  String get pluginsCapFork => '分支会话';
+
+  @override
+  String get pluginsCapRename => '重命名会话';
+
+  @override
+  String get pluginsCapImages => '图片';
+
+  @override
+  String get pluginsCapLoadHistory => '会话历史';
+
+  @override
+  String get pluginsCapMcp => 'MCP 服务器';
+
+  @override
+  String get pluginsCapConfirmModelSwitch => '切换模型提示';
+
+  @override
+  String get pluginsCapModelFallback => '模型回退';
+
+  @override
+  String get pluginsCapStartPlans => '计划模式';
+
+  @override
+  String get pluginsCapCatalog => '会话列表';
+
+  @override
+  String get pluginsFilterAll => '全部';
+
+  @override
+  String get pluginsFilterEnabled => '已启用';
+
+  @override
+  String get pluginsFilterAvailable => '可安装';
+
+  @override
+  String get pluginsSectionEnabled => '已启用';
+
+  @override
+  String get pluginsEmptyEnabled => '暂无已启用的插件。';
+
+  @override
+  String get pluginsClearSearch => '清除搜索';
+
+  @override
+  String get pluginsCliPrerequisites => '前置条件';
+
+  @override
+  String get pluginsCliToolHeading => '命令行工具';
+
+  @override
+  String pluginsCliMissingTitle(String binary) {
+    return '未检测到 $binary';
+  }
+
+  @override
+  String get pluginsCliRecheck => '重新检测';
+
+  @override
+  String get pluginsCliSetupGuide => '安装与登录说明';
+
+  @override
+  String get pluginsAdvancedHeading => '高级选项';
+
+  @override
+  String pluginsAdvancedCount(int count) {
+    return '$count 项';
+  }
+
+  @override
+  String get pluginsMoreInfoHeading => '更多信息';
+
+  @override
+  String get pluginsInfoVersion => '版本';
+
+  @override
+  String get pluginsInfoSource => '来源';
+
+  @override
+  String get pluginsInfoHomepage => '主页';
+
+  @override
+  String get pluginsDefaultPathHint => '默认从 PATH 查找';
+
+  @override
+  String pluginsInstallSemantic(String name) {
+    return '安装 $name';
+  }
+
+  @override
+  String pluginsEnabledMissingCliToast(String name, String binary) {
+    return '已启用 $name，尚未检测到 $binary';
+  }
+
+  @override
+  String get pluginsToastConfigure => '去设置';
+
+  @override
+  String pluginsToastInstalled(String name) {
+    return '已安装 $name';
+  }
+
+  @override
+  String pluginsToastUninstalled(String name) {
+    return '已卸载 $name';
+  }
+
+  @override
+  String get pluginsSandboxDangerHint => '将允许智能体读写工作区外的任意文件并无限制执行命令。';
+
+  @override
+  String customizeSearchKind(String kind) {
+    return '搜索$kind…';
+  }
+
+  @override
+  String get customizeSaveIn => '保存位置';
+
+  @override
+  String get customizeReadOnlyShort => '只读';
+
+  @override
+  String get mcpConnectionHeading => '连接状态';
+
+  @override
+  String get mcpToolsHeading => '工具';
+
+  @override
+  String get stashResetFilters => '重置';
+
+  @override
+  String stashListHint(String modifier) {
+    return '$modifier 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用';
+  }
 }

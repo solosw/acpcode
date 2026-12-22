@@ -22,6 +22,8 @@ import 'bots/bots.dart';
 import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
+import 'chat/composer/session_model_picker.dart'
+    show ModelPickerRailOrderSetting;
 import 'chat/chat_width.dart';
 import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
@@ -62,8 +64,8 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
-import 'kernel/acp_agents.dart';
 import 'kernel/acp/acp_kernel.dart';
+import 'kernel/acp_agents.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
@@ -75,8 +77,9 @@ import 'kernel/claude_code/turn_stats_stub.dart'
     if (dart.library.io) 'kernel/claude_code/turn_stats_io.dart'
     show turnStatsIn;
 import 'kernel/commit_attribution.dart';
-import 'kernel/kernel_registry.dart';
 import 'kernel/extension_switches.dart';
+import 'kernel/kernel_registry.dart';
+import 'kernel/plugins/kernel_plugin_manager.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
 import 'chat/auto_keep_changes_setting.dart';
@@ -84,13 +87,12 @@ import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
 import 'link/link_host.dart';
-import 'mcp/tools_host.dart'
-    show runToolsStdio, runsToolsStdio, startToolsBridge;
 import 'link/link_quota.dart';
 import 'keybindings/keymap.dart';
 import 'keybindings/vscode_import.dart';
 import 'l10n/l10n.dart';
 import 'models/codex/codex_api.dart' show loadCodexVersion;
+import 'mcp/tools_host.dart' show runToolsStdio, runsToolsStdio, startToolsBridge;
 import 'models/featured_upstreams.dart';
 import 'models/gateway/gateway_settings.dart';
 import 'models/magpie_follow.dart';
@@ -98,6 +100,7 @@ import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
 import 'models/model_welcome.dart';
+import 'models/secret_store.dart';
 import 'network/network_proxy.dart';
 import 'notifications/attention_host.dart';
 import 'notifications/attention_settings.dart';
@@ -115,9 +118,10 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'plugins/plugin_runtime.dart';
 import 'remote/project_host.dart';
-import 'remote/remote_claude.dart';
 import 'remote/remote_acp_registry.dart';
+import 'remote/remote_claude.dart';
 import 'remote/remote_location.dart';
+import 'remote/remote_plugin_host.dart' show RemotePluginHost;
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'remote/ssh_host_settings.dart';
@@ -172,14 +176,13 @@ import 'workbench.dart';
 import 'workspace/editor_launcher.dart';
 import 'workspace/agent_title.dart';
 import 'workspace/main_window.dart';
+import 'workspace/pane_widths.dart';
 import 'workspace/preference_store.dart';
 import 'workspace/window_controls.dart';
 import 'workspace/welcome.dart';
 import 'workspace/workspace.dart';
 
 Future<void> main(List<String> arguments) async {
-  // An agent's MCP server, the app's own tools passed on to the app that
-  // runs it (lib/mcp/tools_stdio.dart): nothing of the app itself shows.
   if (!kIsWeb && runsToolsStdio(arguments)) {
     await runToolsStdio(arguments);
     return;
@@ -206,12 +209,12 @@ Future<void> main(List<String> arguments) async {
       crashSince: (since) => crashReportSinceAsync(crashFolders, since),
     );
     watchExit(DataDirectory.current.logsDir);
-    // Start the ACP tools bridge before any agent starts.
     await startToolsBridge();
   }
   unawaited(reapClaudeProcesses());
   unawaited(reapLspProcesses());
   unawaited(reapPtyProcesses());
+  unawaited(reapKernelPluginProcesses());
   AppBinding.ensureInitialized();
   MemoryBudget.apply();
   if (!kIsWeb) {
@@ -254,28 +257,47 @@ Future<void> main(List<String> arguments) async {
   EmojiSheet.start(EmojiSheetStore.cache());
   await prepareClaudeOnboarding();
   final locale = AppLocale(storage: files?.argv);
-  AcpAgents? acpAgents;
-  if (files != null) {
-    acpAgents = AcpAgents(files.settings);
-    KernelRegistry.setAcpAgents(acpAgents.agents);
-  }
+  final acpAgents = files == null ? null : AcpAgents(files.settings);
+  if (acpAgents != null) KernelRegistry.setAcpAgents(acpAgents.agents);
   void syncAcpAgents(String host, RemoteClient client) {
-    final agents = acpAgents?.agents;
-    if (agents != null) {
-      unawaited(
-        RemoteAcpRegistry(client, host: SshHosts.instance[host]).sync(
-          agents,
-          host,
-          onError: (error) => debugPrint('ACP deployment on $host: $error'),
-        ),
-      );
-    }
+    if (acpAgents == null) return;
+    unawaited(
+      RemoteAcpRegistry(client, host: SshHosts.instance[host]).sync(
+        acpAgents.agents,
+        host,
+        onError: (error) => debugPrint('ACP deployment on $host: $error'),
+      ),
+    );
   }
 
   SshHosts.instance.onConnect = syncAcpAgents;
   // The agents to go on once the usage limit resets, kept beside
   // state.json: one due while the app was closed goes on as it opens.
   if (!kIsWeb) {
+    final pluginManager = KernelPluginManager.current =
+        createKernelPluginManager(
+          settings: files?.settings,
+          secrets: SecretStore.instance,
+          bun: BunRuntime.instance,
+          readLocale: () =>
+              (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
+          autoCheckRegistry: !kDebugMode,
+        )..remoteBridge = RemotePluginHost.instance;
+    unawaited(
+      pluginManager
+          .initialize()
+          .then((_) async {
+            final providers = ModelProviders.current;
+            final hasLegacy = providers.hasLegacyAgyProvider;
+            await providers.migrateLegacyAgy();
+            await pluginManager.ensureLegacyAntigravityMigrated(
+              hasLegacyProvider: hasLegacy,
+            );
+          })
+          .catchError((Object error, StackTrace stack) {
+            debugPrint('Kernel plugins failed to initialize: $error\n$stack');
+          }),
+    );
     ResumeAfterReset.current = ResumeAfterReset(
       store: PreferenceStore.file(
         p.join(DataDirectory.current.stateDir, ResumeAfterReset.fileName),
@@ -306,7 +328,7 @@ Future<void> main(List<String> arguments) async {
   );
   if (files != null) startPluginRuntime(settings: files.settings);
   acpAgents?.addListener(() {
-    KernelRegistry.setAcpAgents(acpAgents!.agents);
+    KernelRegistry.setAcpAgents(acpAgents.agents);
     for (final host in SshHosts.instance.hosts) {
       if (host.client case final client?) syncAcpAgents(host.host, client);
     }
@@ -622,6 +644,23 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${ResumeAfterResetSetting.settingKey} not kept: $error');
         }),
   );
+  // Order of the model picker's left source rail, set by dragging rows.
+  ModelPickerRailOrderSetting.current = () => ModelPickerRailOrderSetting.parse(
+    files.settings[ModelPickerRailOrderSetting.settingKey],
+  );
+  ModelPickerRailOrderSetting.changes = files.settings;
+  ModelPickerRailOrderSetting.write = (order) => unawaited(
+    files.settings
+        .update(
+          ModelPickerRailOrderSetting.settingKey,
+          order.isEmpty ? null : order,
+        )
+        .catchError((Object error) {
+          debugPrint(
+            '${ModelPickerRailOrderSetting.settingKey} not kept: $error',
+          );
+        }),
+  );
   // A message edited and sent again: whether the files changed after it
   // go back, asked unless set (there, or in its prompt).
   RewindFilesSetting.current = () =>
@@ -697,6 +736,8 @@ void followSettingsFiles(SettingsFiles files) {
   ClaudeCodeKernel.modelCache = files.storage;
   // Whether the welcome to setting a model up has shown by itself.
   ModelWelcome.storage = files.storage;
+  // The widths dragged to in Customize and Plugins.
+  PaneWidths.storage = files.storage;
   // Audits `~/.claude/settings.json` and inherited env vars for external
   // takeover/override entries; never modifies the file unless the user
   // explicitly chooses to restore defaults, and keeps the cached Claude Code
@@ -933,9 +974,8 @@ void _openChannelGate(SettingsFiles files) {
   );
 }
 
-/// The app's usage data (lib/telemetry/): once a UTC day it is in front,
-/// as settings.json's `telemetry.telemetryLevel` allows. None in a debug
-/// build, or with `DO_NOT_TRACK` set.
+/// The app's usage data (lib/telemetry/): once a UTC day it is in front.
+/// None in a debug build.
 void _startTelemetry(SettingsFiles files, LinkHost? link) {
   final platform = platformTelemetry();
   if (platform == null) return;
@@ -1095,6 +1135,11 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopLspProcesses(),
         ?widget.themeExtensions?.dispose(),
         stopPtyProcesses(),
+        (KernelPluginManager.current?.disposeAll() ??
+                disposeAllPluginProcesses())
+            .catchError((Object error) {
+              debugPrint('Kernel plugins dispose failed: $error');
+            }),
         ?_settings.link?.stopAdvertising(),
       ]);
       await _workspace.finishPendingDeletes();
@@ -1201,6 +1246,13 @@ class _BaoCodeAppState extends State<BaoCodeApp>
     if (widget.windows == null) _windows.dispose();
     _lifecycle.dispose();
     _workspace.dispose();
+    if (KernelPluginManager.current case final plugins?) {
+      unawaited(
+        plugins.disposeAll().catchError((Object error) {
+          debugPrint('Kernel plugins dispose failed: $error');
+        }),
+      );
+    }
     if (widget.appLocale == null) _locale.dispose();
     super.dispose();
   }

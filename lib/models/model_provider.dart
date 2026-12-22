@@ -42,6 +42,8 @@ enum ProviderProtocol {
 
   const ProviderProtocol(this.id);
 
+  static const legacyAgyIds = {'antigravity-cli', 'agy'};
+
   /// As settings.json has it.
   final String id;
 
@@ -813,7 +815,7 @@ class ModelProvider {
   List<ProviderModel> get enabledModels =>
       _enabled[this] ??= List.unmodifiable([
         for (final model in sortedModels)
-          if (model.enabled && model.kind == ModelKind.chat) model,
+          if (model.enabled && !model.kind.generatesImages) model,
       ]);
 
   /// The image models turned on: the agents' `generate_image`'s.

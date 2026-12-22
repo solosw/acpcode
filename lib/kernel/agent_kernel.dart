@@ -75,8 +75,7 @@ class KernelContext {
   /// new agents start in.
   final Map<String, String> settings;
 
-  /// Prior conversation transcript in Markdown, provided when handing off from
-  /// another kernel into this one.
+  /// Prior conversation supplied when handing off to this kernel.
   final String? handoffMarkdown;
 
   KernelContext copyWith({
@@ -92,13 +91,60 @@ class KernelContext {
     resume: clearResume ? null : (resume ?? this.resume),
     settings: settings ?? this.settings,
     workspace: workspace ?? this.workspace,
-    handoffMarkdown: clearHandoff
-        ? null
-        : (handoffMarkdown ?? this.handoffMarkdown),
+    handoffMarkdown: clearHandoff ? null : (handoffMarkdown ?? this.handoffMarkdown),
   );
 }
 
 // --- Capabilities -----------------------------------------------------------
+
+/// Capabilities an [AgentKernel] may declare dynamically via
+/// [DynamicCapabilities], allowing a single proxy class to expose only the
+/// facets supported by its underlying runtime.
+enum KernelCapability {
+  model,
+  mode,
+  permission,
+  effort,
+  contextSize,
+  fast,
+  commands,
+  suggestFiles,
+  context,
+  usage,
+  usageLimit,
+  backgroundTasks,
+  queue,
+  revertChanges,
+  watchEdits,
+  rewind,
+  fork,
+  rename,
+  images,
+  loadHistory,
+  mcp,
+  confirmModelSwitch,
+  modelFallback,
+  startPlans,
+  catalog,
+  swarm,
+  subagents,
+  quota,
+  accounts,
+  auxiliary,
+  remote,
+  auth,
+  actions,
+  statusPanel,
+  skills,
+  mcpServers,
+  claudeStream,
+}
+
+/// Implemented by an [AgentKernel] whose supported capabilities are decided at
+/// runtime rather than solely by the Dart capability interfaces it implements.
+abstract interface class DynamicCapabilities {
+  Set<KernelCapability> get capabilities;
+}
 
 /// The folders an agent works in besides its directory, those of a
 /// multi-folder workspace, and what it is told of them.
@@ -341,8 +387,7 @@ abstract interface class EditWatch {
   Future<void> afterEdit(String path);
 }
 
-/// Establishes the workspace baseline before a kernel dispatches each turn,
-/// including queued messages and commands that can write files directly.
+/// Establishes the workspace baseline before a kernel dispatches each turn.
 abstract interface class TurnWatch {
   Future<void> beforeTurn();
 }
@@ -395,14 +440,10 @@ abstract interface class RenamesSession {
 /// Takes pictures with a message ([KernelTurn.images]).
 abstract interface class AcceptsImages {}
 
-/// Consumes [KernelContext.handoffMarkdown] natively during session creation
-/// (e.g. plugin agent kernels), rather than receiving a `<system-reminder>`
-/// note on the next [KernelTurn.notes].
+/// Receives handoff context itself during session creation.
 abstract interface class ConsumesHandoffContext {}
 
-/// Exposes the underlying external CLI session/thread identifier (e.g. Claude
-/// `session_id`, ACP `sessionId`, Codex `threadId`) so BaoCode's session asset
-/// store can record `kernelSessionRefs` for in-place same-kernel resume.
+/// Supplies the runtime session identifier for same-kernel resume.
 abstract interface class ReportsExternalSessionId {
   String? get externalSessionId;
 }
@@ -532,6 +573,10 @@ class KernelDescriptor {
     required this.description,
     required this.create,
     this.catalog,
+    this.iconBuilder,
+    this.supportsRemote = false,
+    this.usesAppModels = false,
+    this.isBuiltin = false,
     this.supportsHandoff = true,
   });
 
@@ -544,10 +589,26 @@ class KernelDescriptor {
   /// Its kept sessions, when it keeps any.
   final SessionCatalog? catalog;
 
-  /// Whether an active conversation can hand off into this kernel.
+  /// Drawn in place of [icon], at a size and in a color (e.g. a brand logo
+  /// or plugin icon).
+  final Widget Function(double size, Color color)? iconBuilder;
+
+  /// Whether this kernel can run on remote projects (e.g. `ssh://...`).
+  final bool supportsRemote;
+
+  /// Whether this kernel uses the app's configured `ModelProviders` defaults
+  /// and the "Manage Models" footer in the model picker.
+  final bool usesAppModels;
+
+  /// Whether this kernel is built into the app rather than provided by a
+  /// plugin.
+  final bool isBuiltin;
+
+  /// Whether an active conversation may hand off to this kernel.
   final bool supportsHandoff;
 
-  KernelOption get option => KernelOption(id, label, icon, description);
+  KernelOption get option =>
+      KernelOption(id, label, icon, description, iconBuilder: iconBuilder);
 }
 
 /// The event plumbing adapters share: sequence numbers and a synchronous

@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../kernel/claude_code/claude_environment.dart';
 import '../platform/data_dir.dart';
+import 'tool_download.dart';
 
 export 'auto_install_tools.dart' show autoInstallTools;
 
@@ -19,7 +20,7 @@ class ManagedRuntimes {
     Downloader? downloader,
     this._runner = const ProcessCommandRunner(),
   }) : root = p.normalize(p.absolute(root)),
-       _downloader = downloader ?? HttpDownloader();
+       _downloader = downloader ?? ideToolDownloader();
 
   static ManagedRuntimes get current => ManagedRuntimes(
     root: p.join(DataDirectory.current.serversDir, '.runtimes'),
@@ -254,14 +255,21 @@ class ManagedRuntimes {
         stage.path,
         release.zip ? 'runtime.zip' : 'runtime.tar.gz',
       );
-      await _downloader.download(release.url, archive);
-      final digest = await Isolate.run(
-        () async =>
-            (await sha256.bind(File(archive).openRead()).single).toString(),
+      await downloadIdeTool(
+        downloader: _downloader,
+        official: release.url,
+        mirror: release.mirrorUrl,
+        destination: archive,
+        verify: () async {
+          final digest = await Isolate.run(
+            () async =>
+                (await sha256.bind(File(archive).openRead()).single).toString(),
+          );
+          if (digest != release.digest) {
+            throw LspInstallException('SHA-256 mismatch for ${release.name}');
+          }
+        },
       );
-      if (digest != release.digest) {
-        throw LspInstallException('SHA-256 mismatch for ${release.name}');
-      }
 
       if (Platform.isWindows) {
         await unpackDownload(archive, runner: _runner);
@@ -339,6 +347,8 @@ enum _Runtime {
           'https://nodejs.org/dist/v24.24.0',
           'node-v24.24.0-$host',
           digest,
+          mirror:
+              'https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v24.24.0',
           zip: windows,
         );
       case python:
@@ -352,6 +362,7 @@ enum _Runtime {
           'https://github.com/astral-sh/python-build-standalone/releases/download/20261215',
           'cpython-3.13.18+20261215-$arch-$os-install_only_stripped',
           digest,
+          mirror: 'https://mirrors.ustc.edu.cn/github-release/astral-sh/python-build-standalone/20261215',
         );
       case java:
         final os = switch (platform.os) {
@@ -364,6 +375,8 @@ enum _Runtime {
           'https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2',
           'OpenJDK21U-jdk_${arch}_${os}_hotspot_21.0.13.1_2',
           digest,
+          mirror:
+              'https://mirrors.tuna.tsinghua.edu.cn/Adoptium/21/jdk/$arch/$os',
           zip: windows,
         );
       case go:
@@ -373,6 +386,7 @@ enum _Runtime {
           'https://go.dev/dl',
           'go1.27.5.$os-$arch',
           digest,
+          mirror: 'https://golang.google.cn/dl',
           zip: windows,
         );
     }
@@ -380,14 +394,22 @@ enum _Runtime {
 }
 
 class _Release {
-  const _Release(this.base, this.name, this.digest, {this.zip = false});
+  const _Release(
+    this.base,
+    this.name,
+    this.digest, {
+    required this.mirror,
+    this.zip = false,
+  });
+  final String mirror;
   final String base;
   final String name;
   final String digest;
   final bool zip;
 
-  Uri get url =>
-      Uri.parse('$base/${Uri.encodeComponent(name)}.${zip ? 'zip' : 'tar.gz'}');
+  String get _file => '${Uri.encodeComponent(name)}.${zip ? 'zip' : 'tar.gz'}';
+  Uri get url => Uri.parse('$base/$_file');
+  Uri get mirrorUrl => Uri.parse('$mirror/$_file');
 }
 
 // SHA-256 from Node's SHASUMS256.txt, Astral and Adoptium release asset digests

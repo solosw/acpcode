@@ -8,13 +8,16 @@ import 'package:bao_editor/monaco/flutter/editor_surface.dart';
 import 'package:bao_editor/monaco/flutter/editor_surface_controller.dart';
 
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/chat_width.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
-import 'package:baocode/customize/customization_disk.dart';
+import 'package:baocode/customize/agent_plugins_pane.dart'
+    show PluginDetailFrame, PluginGridCard;
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
 import 'package:baocode/customize/customize_view.dart';
 import 'package:baocode/customize/mcp_probe.dart';
 import 'package:baocode/settings/pages/customize_page.dart';
+import 'package:baocode/settings/pages/settings_widgets.dart' show SettingsCard;
 import 'package:baocode/ide/ide_code_editor.dart';
 import 'package:baocode/ide/ide_switch.dart';
 import 'package:baocode/kernel/extension_switches.dart';
@@ -24,9 +27,11 @@ import 'package:baocode/main.dart';
 import 'package:baocode/sidebar/sidebar.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/workspace/workspace.dart';
+import 'package:baocode/workspace/workspace_page_header.dart'
+    show WorkspaceSearchHeader;
 
 /// Skills kept in memory, by file.
-class _MemoryStore implements CustomizationStore {
+class _MemoryStore extends CustomizationStore {
   final Map<String, String> files = {
     '/c/skills/pdf/SKILL.md':
         '---\nname: pdf\ndescription: Reads PDF files\n---\n\nBody\n',
@@ -40,9 +45,6 @@ class _MemoryStore implements CustomizationStore {
 
   @override
   bool get supported => true;
-
-  @override
-  CustomizationCopyDisk? get copyDisk => null;
 
   @override
   bool get isLocal => true;
@@ -95,13 +97,6 @@ class _MemoryStore implements CustomizationStore {
       kind == CustomizationKind.hooks && scope == CustomizationScope.user
       ? '/c/settings.json'
       : null;
-
-  @override
-  Future<UserMcpRegistration> registerUserMcp(
-    String name,
-    Map<String, Object?> configuration, {
-    required bool Function(Map<String, Object?> configuration) isManaged,
-  }) => throw UnsupportedError('This view fake does not register user MCPs');
 
   @override
   Future<String?> commandFile(String name, {String? project}) async => null;
@@ -169,20 +164,18 @@ void main() {
   ) async {
     final store = _MemoryStore();
     final workspace = await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Plugins')));
-    await tester.pumpAndSettle();
-    await tester.tap(_inView(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Skills')));
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
     expect(find.byType(ChatScreen), findsNothing);
     expect(_inView(find.text('pdf')), findsOneWidget);
     expect(_inView(find.text('Reads PDF files')), findsOneWidget);
-    for (final chip in ['Plugins', 'MCPs', 'Skills', 'Subagents', 'Rules']) {
-      expect(
-        _inView(find.text(chip)),
-        chip == 'Plugins' ? findsWidgets : findsOneWidget,
-      );
+    expect(_inView(find.byType(SliverGrid)), findsOneWidget);
+    expect(_inView(find.byType(PluginGridCard)), findsOneWidget);
+    for (final chip in ['MCPs', 'Skills', 'Subagents', 'Rules']) {
+      expect(_inView(find.text(chip)), findsAtLeastNWidgets(1));
     }
+    expect(_inView(find.text('Plugins')), findsNothing);
 
     // Searching debounces before filtering and keeps the ones that match.
     await tester.enterText(_inView(find.byType(TextField)), 'docx');
@@ -205,7 +198,7 @@ void main() {
     await _pumpApp(tester, _MemoryStore());
     await tester.pumpAndSettle();
     expect(find.byType(SidePanelRail), findsOneWidget);
-    final customize = _inSidebar(find.text('Plugins'));
+    final customize = _inSidebar(find.text('Skills'));
     await tester.tap(customize);
     await tester.pumpAndSettle();
     expect(find.byType(CustomizeView), findsOneWidget);
@@ -232,37 +225,19 @@ void main() {
   ) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Plugins')));
-    await tester.pumpAndSettle();
-    await tester.tap(_inView(find.text('Skills')));
+    await tester.tap(_inSidebar(find.text('Skills')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('pdf')));
     await tester.pumpAndSettle();
-    // Markdown, so the IDE's markdown editor, the skill's text in it.
+    // Markdown, so the IDE's markdown editor inside the centered detail view.
     final preview = _inView(find.byType(IdeMarkdownPreview));
     expect(preview, findsOneWidget);
     expect(_inView(find.byType(IdeCodeEditor)), findsNothing);
-    // Always-open split layout: list on the left, detail preview on the right
-    // with no Back button; actions flush right and scroll bar on card edge.
-    expect(find.byKey(const ValueKey('customize-sash')), findsOneWidget);
-    expect(
-      _inView(
-        find.byWidgetPredicate(
-          (widget) => widget is SidebarIconButton && widget.tooltip == 'Back',
-        ),
-      ),
-      findsNothing,
-    );
-    final viewRect = tester.getRect(find.byType(CustomizeView));
-    final edge = viewRect.right;
-    expect(tester.getTopRight(preview).dx, edge);
-    expect(
-      tester
-          .getTopRight(_inView(find.byIcon(Icons.more_horiz_rounded)).last)
-          .dx,
-      moreOrLessEquals(edge - 20, epsilon: 8),
-    );
+    expect(_inView(find.byType(PluginDetailFrame)), findsOneWidget);
+    expect(find.byKey(const ValueKey('customize-sash')), findsNothing);
+    expect(_inView(find.bySemanticsLabel('Back')), findsOneWidget);
+    expect(_inView(find.byIcon(Codicons.ellipsis)), findsOneWidget);
     expect(_inView(find.text('Save')), findsNothing);
     expect(_markdown(tester).controller.text, contains('Body'));
     // Front matter is hidden in preview mode while remaining intact in source.
@@ -291,7 +266,7 @@ void main() {
     expect(store.files['/c/skills/pdf/SKILL.md'], endsWith('\nMore'));
 
     // Its source: the IDE's editor, the same text.
-    await tester.tap(_inView(find.bySemanticsLabel('Markdown')));
+    await tester.tap(_inView(find.text('Markdown')));
     await tester.pumpAndSettle();
     expect(_inView(find.byType(IdeMarkdownPreview)), findsNothing);
     expect(_inView(find.byType(IdeCodeEditor)), findsOneWidget);
@@ -311,7 +286,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(store.files['/c/skills/pdf/SKILL.md'], contains('fills PDFs'));
     expect(_inView(find.text('Saved')), findsOneWidget);
-    // The left list refreshes in place without needing a Back navigation.
+    // Returning to the browse grid shows the refreshed description.
+    await tester.tap(_inView(find.bySemanticsLabel('Back')));
+    await tester.pumpAndSettle();
     expect(_inView(find.text('Reads and fills PDFs')), findsOneWidget);
 
     // New, under the user's: named, then open to edit.
@@ -350,19 +327,12 @@ void main() {
       'not there yet is made when saved', (tester) async {
     final store = _MemoryStore();
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Plugins')));
+    await tester.tap(_inSidebar(find.text('Skills')));
     await tester.pumpAndSettle();
 
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pumpAndSettle();
     expect(_inView(find.textContaining('claude mcp add')), findsWidgets);
-
-    await tester.tap(_inView(find.text('Plugins')).last);
-    await tester.pumpAndSettle();
-    expect(
-      _inView(find.text('BaoCode Official Plugin Repository')),
-      findsOneWidget,
-    );
 
     await tester.tap(_inView(find.text('Hooks')));
     await tester.pumpAndSettle();
@@ -418,52 +388,59 @@ void main() {
             );
     };
     await _pumpApp(tester, store);
-    await tester.tap(_inSidebar(find.text('Plugins')));
+    await tester.tap(_inSidebar(find.text('Skills')));
     await tester.pumpAndSettle();
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pump();
     await tester.pump();
 
-    // Asked at once, those turned off not at all (list rows + auto-selected
-    // first server's detail panel on the right).
+    // Asked at once, those turned off not at all; browse cards stay free of
+    // inline status badges.
     expect(asked, ['ok', 'broken']);
-    expect(_inView(find.text('Connecting…')), findsNWidgets(3));
-    expect(_inView(find.text('Disabled')), findsOneWidget);
+    expect(_inView(find.text('Connecting…')), findsNothing);
+    expect(_inView(find.text('Disabled')), findsNothing);
     await tester.pump(const Duration(seconds: 1));
-    expect(_inView(find.text('Connected')), findsNWidgets(2));
-    expect(_inView(find.text('Failed')), findsOneWidget);
-    expect(
-      _inView(find.text('Exited with code 1 · Error: Cannot find module x')),
-      findsOneWidget,
-    );
+    expect(_inView(find.text('Connected')), findsNothing);
+    expect(_inView(find.text('Failed')), findsNothing);
     // Not asked again as the list comes back.
-    await tester.tap(_inView(find.text('Skills')));
+    await tester.tap(_inView(find.text('Skills')).last);
     await tester.pumpAndSettle();
     await tester.tap(_inView(find.text('MCPs')));
     await tester.pumpAndSettle();
     expect(asked, hasLength(2));
 
-    // Its log, in full, over its entry; tested again from there.
+    // Its status and full log live in the detail view; tested again from there.
     await tester.tap(_inView(find.text('broken')));
     await tester.pumpAndSettle();
+    expect(_inView(find.text('Failed')), findsOneWidget);
+    expect(
+      _inView(find.text('Exited with code 1 · Error: Cannot find module x')),
+      findsOneWidget,
+    );
     expect(
       _inView(find.text('npm warn\nError: Cannot find module x')),
       findsOneWidget,
     );
-    // Its button flush right in the panel, not halfway (#149).
+    // Its button aligns flush right inside the status SettingsCard.
     expect(
       tester.getTopRight(_inView(find.text('Test connection'))).dx,
-      moreOrLessEquals(
-        tester.getTopRight(_inView(find.byType(EditorSurface))).dx,
-        epsilon: 32,
+      lessThanOrEqualTo(
+        tester.getTopRight(_inView(find.byType(SettingsCard)).first).dx,
       ),
     );
     await tester.tap(_inView(find.text('Test connection')));
     await tester.pump();
     expect(asked, ['ok', 'broken', 'broken']);
-    expect(_inView(find.text('Connecting…')), findsNWidgets(2));
+    expect(_inView(find.text('Connecting…')), findsOneWidget);
     await tester.pump(const Duration(seconds: 1));
-    expect(_inView(find.text('Failed')), findsNWidgets(2));
+    expect(_inView(find.text('Failed')), findsOneWidget);
+
+    // Disabled and connected servers also report their status inside detail.
+    await tester.tap(_inView(find.bySemanticsLabel('Back')));
+    await tester.pumpAndSettle();
+    await tester.tap(_inView(find.text('off')));
+    await tester.pumpAndSettle();
+    expect(_inView(find.text('Disabled')), findsOneWidget);
   }, variant: _mac);
 
   testWidgets('switches: a skill, an MCP server and one of its tools, kept '
@@ -502,8 +479,6 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(_inView(find.text('Skills')));
-    await tester.pumpAndSettle();
     Finder switchOf(String label) => find.byWidgetPredicate(
       (widget) => widget is IdeSwitch && widget.semanticLabel == label,
     );
@@ -517,11 +492,12 @@ void main() {
     expect(kept.disabledSkills, {'pdf'});
     expect(on('pdf'), isFalse);
 
-    // A server's tools, as asking it found them, each with a switch.
+    // A server's tools live inside its detail view, each with a switch.
     await tester.tap(find.text('MCPs'));
     await tester.pumpAndSettle();
     expect(find.text('status'), findsNothing);
-    await tester.tap(find.text('2 tools'));
+    expect(find.text('2 tools'), findsNothing);
+    await tester.tap(find.text('git'));
     await tester.pumpAndSettle();
     expect(find.text('Shows the status'), findsOneWidget);
     await tester.tap(switchOf('push').first);
@@ -546,11 +522,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(_inView(find.text('Skills')));
-    await tester.pumpAndSettle();
     // The same view as Customize beside the chat, its own title bar off.
     expect(find.byType(CustomizeView), findsOneWidget);
-    expect(find.text('Close Plugins'), findsNothing);
+    expect(find.text('Close Customize'), findsNothing);
     expect(find.text('pdf'), findsOneWidget);
 
     await tester.tap(find.text('pdf'));
@@ -589,18 +563,20 @@ void main() {
   });
 
   testWidgets(
-    'Customize list menu stays at 360px as the window grows and drags to resize',
+    'Customize centers a borderless SliverGrid without a split sash and closes detail on Esc',
     (tester) async {
-      tester.view.physicalSize = const Size(1200, 700);
+      tester.view.physicalSize = const Size(1800, 800);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
+      final prevWidth = ChatWidth.current.value;
+      ChatWidth.current.value = ChatWidth.fallback;
+      addTearDown(() => ChatWidth.current.value = prevWidth);
       final store = _MemoryStore();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
             body: CustomizeView(
               store: store,
-              kind: CustomizationKind.skills,
               projects: const [],
               onClose: () {},
             ),
@@ -609,22 +585,37 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      final sash = find.byKey(const ValueKey('customize-sash'));
-      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+      expect(find.byKey(const ValueKey('customize-sash')), findsNothing);
+      expect(find.byType(WorkspaceSearchHeader), findsNothing);
+      expect(find.byIcon(Icons.more_horiz_rounded), findsNothing);
+      final cardRect = tester.getRect(find.byType(PluginGridCard).first);
+      expect(cardRect.height, 68);
+      // Follows ChatWidth.current on wide screens and expands on full width.
+      expect(cardRect.left, (1800 - ChatWidth.fallback) / 2);
+      ChatWidth.current.value = double.infinity;
+      await tester.pump();
+      expect(tester.getRect(find.byType(PluginGridCard).first).left, 24);
+      ChatWidth.current.value = ChatWidth.fallback;
+      await tester.pump();
 
-      tester.view.physicalSize = const Size(1800, 700);
-      await tester.pumpAndSettle();
-      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+      // Slash focuses the search field.
+      await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).focusNode!.hasFocus,
+        isTrue,
+      );
 
-      await tester.drag(sash, const Offset(80, 0));
+      // Opening a card drills into detail; Esc returns to the grid.
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pump();
+      await tester.tap(find.text('pdf'));
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(sash).dx, closeTo(440, 1));
-
-      await tester.tap(sash);
-      await tester.pump(const Duration(milliseconds: 50));
-      await tester.tap(sash);
+      expect(find.byType(PluginDetailFrame), findsOneWidget);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
       await tester.pumpAndSettle();
-      expect(tester.getTopLeft(sash).dx, closeTo(360, 1));
+      expect(find.byType(PluginDetailFrame), findsNothing);
+      expect(find.byType(PluginGridCard), findsOneWidget);
     },
   );
 }

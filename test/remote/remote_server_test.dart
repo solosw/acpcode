@@ -15,11 +15,12 @@ import 'package:bao_remote/local.dart'
 import 'package:bao_remote/lsp.dart';
 import 'package:bao_remote/search.dart';
 import 'package:bao_remote/server.dart' show ServerClaude;
-import 'package:baocode/chat/review/change_review.dart';
-import 'package:baocode/chat/side_panel/file_open.dart';
+import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
+import 'package:baocode/remote/remote_claude.dart' show ClaudeCatalog;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
+import '../kernel/fake_antigravity_plugin_manager.dart';
 import 'remote_harness.dart';
 
 /// The server's methods, through the client, against folders of this
@@ -63,9 +64,7 @@ void main() {
 
       expect(await client().read(root, at('b.txt')), 'one\r\ntwo\r\n');
       await client().write(root, at('b.txt'), 'one\ntwo\nthree\n');
-      // Explicit line-ending changes are saved verbatim.
-      expect(File(at('b.txt')).readAsStringSync(), 'one\ntwo\nthree\n');
-      await client().write(root, at('b.txt'), 'one\r\ntwo\r\nthree\r\n');
+      // The file's own line endings are kept.
       expect(File(at('b.txt')).readAsStringSync(), 'one\r\ntwo\r\nthree\r\n');
     });
 
@@ -80,7 +79,7 @@ void main() {
         expect(decoded.encoding, 'gbk');
         expect(decoded.text, source);
 
-        // Saving keeps GBK while applying the explicit change to LF.
+        // Saving keeps GBK and CRLF.
         await client().writeEncoded(
           root,
           at('gbk.lua'),
@@ -89,7 +88,7 @@ void main() {
         );
         expect(
           File(at('gbk.lua')).readAsBytesSync(),
-          TextEncodings.encode('-- 远程服务端脚本配置\nlocal id = 2\n', 'gbk'),
+          TextEncodings.encode('-- 远程服务端脚本配置\r\nlocal id = 2\r\n', 'gbk'),
         );
 
         // Converting to UTF-8 with BOM via writeEncoded.
@@ -103,7 +102,7 @@ void main() {
         expect(converted.sublist(0, 3), [0xEF, 0xBB, 0xBF]);
         expect(
           TextEncodings.decode(converted, 'utf8bom'),
-          '-- 远程服务端脚本配置\nlocal id = 2\n',
+          '-- 远程服务端脚本配置\r\nlocal id = 2\r\n',
         );
       },
     );
@@ -405,7 +404,7 @@ void main() {
       final subscription = client().watchRepository(root).listen(heard.add);
       await Future<void>.delayed(const Duration(milliseconds: 300));
       File(at('y.txt')).writeAsStringSync('y');
-      await until(() => heard.any((path) => path.endsWith('y.txt')));
+      await until(() => heard.isNotEmpty);
       await subscription.cancel();
       // Where: the app skips what is ignored.
       expect(heard, contains(endsWith('y.txt')));
@@ -634,8 +633,137 @@ printf '%s\n' "$line"
       final goal = await client().claudeGoal('abc');
       expect([for (final e in goal) e['uuid']], ['g1']);
       expect(await client().claudeGoal('none'), isEmpty);
-      await client().claudeDelete('abc');
+      final linked = await client().claudeDelete('abc');
+      expect(linked, isEmpty);
       expect(await client().claudeProjects(), isEmpty);
+    });
+
+    test('claudeDelete returns linked plugin markers and ClaudeCatalog calls forgetSession', () async {
+      final sessions = Directory(p.join(home.path, '.claude', 'projects', '-x'))
+        ..createSync(recursive: true);
+      final outside = File(p.join(home.path, 'outside.jsonl'))
+        ..writeAsStringSync(
+          '${jsonEncode({'type': 'antigravity-session', 'agySessionId': 'escaped'})}\n',
+        );
+      Link(p.join(sessions.path, 'sym.jsonl')).createSync(outside.path);
+
+      File(p.join(sessions.path, 'sess-linked.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root}),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'antigravity-acp',
+            'remoteSessionId': 'agy-2',
+          }),
+          jsonEncode({
+            'type': 'kernel-session',
+            'kernelId': 'codex',
+            'remoteSessionId': 'cx-1',
+          }),
+          '{truncated json',
+          // Duplicate marker is deduplicated.
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-1'}),
+        ].join('\n'),
+      );
+      File(p.join(sessions.path, 'sess-plain.jsonl')).writeAsStringSync(
+        '${jsonEncode({'type': 'user', 'uuid': 'u1', 'cwd': root})}\n',
+      );
+
+      final forgotten =
+          <
+            ({String pluginId, String sessionId, String? remote, String? cwd})
+          >[];
+      final prev = KernelPluginManager.current;
+      addTearDown(() => KernelPluginManager.current = prev);
+      KernelPluginManager.current = FakeAntigravityPluginManager(
+        onForgetSession:
+            (id, {required sessionId, remoteSessionId, cwd}) async {
+              forgotten.add((
+                pluginId: id,
+                sessionId: sessionId,
+                remote: remoteSessionId,
+                cwd: cwd,
+              ));
+              if (id == 'antigravity' && remoteSessionId == 'agy-1') {
+                throw StateError('transient cleanup failure');
+              }
+            },
+      );
+
+      final catalog = ClaudeCatalog(clientFor: (_) async => client());
+
+      // Plain Claude session deletes cleanly without invoking any plugin.
+      await catalog.deleteIn('sess-plain', 'ssh://devbox$root');
+      expect(forgotten, isEmpty);
+      expect(
+        File(p.join(sessions.path, 'sess-plain.jsonl')).existsSync(),
+        isFalse,
+      );
+
+      // Symlinked session file is not followed for plugin marker scanning.
+      expect(await client().claudeDelete('sym'), isEmpty);
+
+      // Invalid session id is still rejected.
+      await expectLater(
+        client().claudeDelete('../escape'),
+        throwsA(isA<Object>()),
+      );
+
+      // Linked session returns markers and forgets all of them even if one throws.
+      await catalog.deleteIn('sess-linked', 'ssh://devbox$root');
+      expect(
+        File(p.join(sessions.path, 'sess-linked.jsonl')).existsSync(),
+        isFalse,
+      );
+      expect(
+        forgotten,
+        unorderedEquals([
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-1',
+            cwd: null,
+          ),
+          (
+            pluginId: 'antigravity',
+            sessionId: 'sess-linked',
+            remote: 'agy-2',
+            cwd: null,
+          ),
+          (
+            pluginId: 'codex',
+            sessionId: 'sess-linked',
+            remote: 'cx-1',
+            cwd: null,
+          ),
+        ]),
+      );
+
+      // `delete` without cwd looks up the cached host and uses ssh://<host>/.
+      forgotten.clear();
+      File(p.join(sessions.path, 'sess-by-id.jsonl')).writeAsStringSync(
+        [
+          jsonEncode({
+            'type': 'user',
+            'uuid': 'u1',
+            'cwd': root,
+            'timestamp': '2026-10-01T10:00:00Z',
+            'message': {'role': 'user', 'content': 'Hi'},
+          }),
+          jsonEncode({'type': 'antigravity-session', 'agySessionId': 'agy-9'}),
+        ].join('\n'),
+      );
+      await catalog.sessionsIn('ssh://devbox$root');
+      await catalog.delete('sess-by-id');
+      expect(forgotten, [
+        (
+          pluginId: 'antigravity',
+          sessionId: 'sess-by-id',
+          remote: 'agy-9',
+          cwd: null,
+        ),
+      ]);
     });
 
     test(
@@ -1058,50 +1186,6 @@ printf '%s\n' "$line"
         isTrue,
       );
     });
-
-    test(
-      'reviewed files open through the remote client, also after resume',
-      () async {
-        final path = at('lib/main.dart');
-        File(path)
-          ..parent.createSync(recursive: true)
-          ..writeAsStringSync('before\n');
-        final store = (await client().openReview())!;
-        final review = ChangeReview(store, root: root, paths: p.posix);
-        addTearDown(review.dispose);
-        expect(review.paths, same(p.posix));
-        await review.before(path);
-        review.session = 'remote-review';
-        File(path).writeAsStringSync('after\n');
-        await review.after(path);
-
-        Future<void> check(ChangeReview review) async {
-          final change = review.changes.single;
-          final request = FileOpenRequest(
-            change.path,
-            diff: true,
-            original: review.original(change.path),
-          );
-          expect(request.path, path);
-          expect(await client().read(root, request.path), 'after\n');
-          expect(await request.original!(), 'before\n');
-        }
-
-        await check(review);
-        final resumed = await ChangeReview.resume(
-          store,
-          'remote-review',
-          root: root,
-          paths: p.posix,
-        );
-        addTearDown(resumed.dispose);
-        expect(resumed.paths, same(p.posix));
-        await check(resumed);
-        await resumed.undo([path]);
-        expect(await client().read(root, path), 'before\n');
-        expect(resumed.changes, isEmpty);
-      },
-    );
   });
 
   group('terminals', () {

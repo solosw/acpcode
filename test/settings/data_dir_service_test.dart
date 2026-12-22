@@ -39,15 +39,11 @@ void main() {
       ('icons/index.json', '[]'),
       ('pastes/0a1b2c.txt', 'a long log'),
       ('workspaces/w1/web.code-workspace', '{"folders": []}'),
-      ('tasks/research/notes.md', 'everyday task output'),
       ('logs/errors.log', '--- BaoCode 1.0.1 ---\n'),
       ('extensions/extensions.json', '[]'),
-      ('acp-agents/example/install-1/agent', '#!/bin/sh'),
-      // User-installed BaoCode plugins (see lib/plugins/).
-      ('plugins/demo/plugin.json', '{"id": "demo"}'),
-      // BaoCode-owned conversation ledgers and project registry (see lib/sessions/).
-      ('sessions/index.json', '{"version": 1, "sessions": {}}'),
-      ('projects.json', '{"version": 1, "projects": []}'),
+      // Installed kernel plugins and the managed Bun runtime (see data_dir.dart).
+      ('kernels/installed.json', '[]'),
+      ('tools/bun/installed.json', '{}'),
       // The browser plugin's profile (see lib/browser/).
       ('browser/profile/Default/Cookies', 'chromium'),
       // The pictures agents made (see lib/images/).
@@ -177,10 +173,6 @@ void main() {
       'User',
       'User/keybindings.json',
       'User/settings.json',
-      'acp-agents',
-      'acp-agents/example',
-      'acp-agents/example/install-1',
-      'acp-agents/example/install-1/agent',
       'argv.json',
       'browser',
       'browser/profile',
@@ -198,6 +190,8 @@ void main() {
       'images',
       'images/2026-10-17',
       'images/2026-10-17/a-fox-120000.png',
+      'kernels',
+      'kernels/installed.json',
       'keymaps',
       'keymaps/vim.json',
       'language-packs',
@@ -208,10 +202,6 @@ void main() {
       'notes.txt',
       'pastes',
       'pastes/0a1b2c.txt',
-      'plugins',
-      'plugins/demo',
-      'plugins/demo/plugin.json',
-      'projects.json',
       'secrets',
       'secrets/provider.abc123',
       'servers',
@@ -219,14 +209,12 @@ void main() {
       'servers/tool-link',
       'servers/tool/bin',
       'servers/tool/bin/tool',
-      'sessions',
-      'sessions/index.json',
       'state',
       'state/state.json',
       'state/storage.json',
-      'tasks',
-      'tasks/research',
-      'tasks/research/notes.md',
+      'tools',
+      'tools/bun',
+      'tools/bun/installed.json',
       'workspaces',
       'workspaces/w1',
       'workspaces/w1/web.code-workspace',
@@ -240,12 +228,8 @@ void main() {
       Link(p.join(target, 'servers', 'tool-link')).targetSync(),
       p.join(target, 'servers', 'tool', 'bin', 'tool'),
     );
-    expect(progress.first, (0, 23));
-    expect(progress.last, (23, 23));
-    expect(
-      File(p.join(target, 'tasks/research/notes.md')).readAsStringSync(),
-      'everyday task output',
-    );
+    expect(progress.first, (0, 20));
+    expect(progress.last, (20, 20));
     // The old folder is as it was: the web view's files included.
     expect(File(p.join(current, 'Cookies')).existsSync(), isTrue);
     expect(File(p.join(current, 'state', 'state.json')).existsSync(), isTrue);
@@ -307,7 +291,7 @@ void main() {
       File(p.join(target, 'icons', 'index.json')).readAsStringSync(),
       '[{"id": "a"}]',
     );
-    expect(progress.last, (23, 23));
+    expect(progress.last, (20, 20));
     expect(jsonDecode(pointer().readAsStringSync())['dataDir'], target);
   });
 

@@ -123,10 +123,13 @@ void main() {
     expect(await runtimes().environment(), env);
     network.finish.complete();
     await Future.wait([first, second]);
-    expect(network.requests.single.host, 'nodejs.org');
+    expect(network.requests.map((uri) => uri.host), [
+      'mirrors.tuna.tsinghua.edu.cn',
+      'nodejs.org',
+    ]);
     expect(await Directory(root).list().toList(), isEmpty);
     await expectLater(runtimes().ensure({'npm'}), mismatch);
-    expect(network.requests, hasLength(2));
+    expect(network.requests, hasLength(4));
     expect(await Directory(root).list().toList(), isEmpty);
   });
 
@@ -212,7 +215,15 @@ void main() {
             ),
           ),
         );
-        final uri = network.requests.single;
+        expect(network.requests, hasLength(2));
+        final [mirror, uri] = network.requests;
+        expect(mirror.scheme, 'https');
+        expect(mirror.pathSegments.last, uri.pathSegments.last);
+        expect(mirror.host, switch (tool) {
+          'node' || 'java' => 'mirrors.tuna.tsinghua.edu.cn',
+          'python3' => 'mirrors.ustc.edu.cn',
+          _ => 'golang.google.cn',
+        });
         expect(uri.scheme, 'https');
         expect(uri.host, switch (tool) {
           'node' => 'nodejs.org',
@@ -238,7 +249,7 @@ void main() {
           };
           expect(await runtimes().environment(), expected);
           expect(await runtimes().ensure({tool}), expected);
-          expect(network.requests, hasLength(1));
+          expect(network.requests, hasLength(2));
           return;
         }
         final bin = Platform.isWindows && tool != 'go'
@@ -249,7 +260,7 @@ void main() {
         final expected = {...env, 'PATH': bin};
         expect(await runtimes().environment(), expected);
         expect(await runtimes().ensure({tool}), expected);
-        expect(network.requests, hasLength(1));
+        expect(network.requests, hasLength(2));
       },
     );
 
