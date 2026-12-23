@@ -1,5 +1,6 @@
 | 时间 | 文件夹 | 内容 |
 | --- | --- | --- |
+| 2026-12-23 14:19 +0800 | `main`、`origin/main`、`v2.1.5`、GitHub | 已将 `release: 2.1.5` 提交 `0b8334395861fa24756519d898292fa0cf9a9c97` 推送到 `origin/main`，并创建、推送 `v2.1.5` 标签。远程 `main` 和标签均核对指向该提交，工作区干净。远程提示仓库迁移到 `solosw/acpcode`，本次未修改 origin URL。当前环境没有 `gh` 命令，未能通过 CLI 查询 Actions 或 GitHub Release 页面。 |
 | 2026-12-23 14:17 +0800 | `main`、`pubspec.yaml`、`lib/update/version.dart`、`release-notes`、`site` | 版本由 `2.1.4+70` 提升到 `2.1.5+71`。整理并生成中英文发布说明和站点 changelog。`flutter test test/update/version_test.dart test/tool/build_changelog_test.dart` 通过，共 8 项。`git diff --check` 通过。版本变更已准备提交，暂未创建或推送 `v2.1.5` 标签。 |
 | 2026-12-23 14:04 +0800 | `main`、`origin/main`、GitHub Actions | 按用户要求将工作区全部改动（含 `.solcode/solcode.md`）提交为 `b1ab3065`，提交信息为 `feat: integrate generic ACP agents`，已推送到 `origin/main`。远程提示仓库迁移到 `solosw/acpcode`，但推送成功。GitHub Actions Checks run `51262191635` 已由 push 触发并以 `success` 完成。 |
 | 2026-12-23 13:41 +0800 | `build/macos/Build/Products/Profile`、`assets/kernel_host` | 重新生成 kernel host（VERSION `f797c6083f91f911`）并执行 `flutter build macos --profile`，产物 215.2 MB。归档确认包含 generic-acp/index.js、README.md、package.json。Flutter 资源嵌入后 App.framework 的旧 ad hoc 签名失效，执行 `codesign --force --deep --sign -` 后深度校验通过。用 `open -n` 启动新包，PID 35645 指向最新 Profile 包，旧 PID 20695 未强制关闭。 |
