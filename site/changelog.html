@@ -29,6 +29,34 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.1.5">
+    <h2 class="plain"><a href="#v2.1.5">2.1.5</a></h2>
+    <ul>
+    <li>Select a configured ACP Agent for each Generic ACP session while preserving its arguments, environment, remote host, and registry settings.</li>
+    <li>Add Gemini API key and custom gateway authentication, along with multi-account support for Antigravity and Codex.</li>
+    <li>Add per-model Fast mode toggles and context window selection, and upgrade the official Codex plugin to API v2.</li>
+    <li>Rescan project repositories from the Fast IDE Source Control view.</li>
+    <li>Drag model picker sources into a custom order.</li>
+    <li>Redesign Skills and Stash views, and add signed plugin registry hot updates.</li>
+    <li>Bridge MCP, skills, rules, and usage information across plugins.</li>
+    <li>Install custom Agent and model-provider plugins from the Plugins view, with support for multi-kernel Agent plugins.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Cache model options, plugin icons, and brand lookups while reducing idle StepClock overhead.</li>
+    <li>Refine the dual-pane model picker, and improve search and layout behavior across Customize, Stash, and Plugins.</li>
+    <li>Run local plugins through the internal remote MCP and improve routing across multiple browser profiles.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Improve Windows executable and .cmd shim resolution.</li>
+    <li>Fix plugin startup synchronization, direct skill-directory discovery, slash-command expansion, and legacy remote fallback.</li>
+    <li>Harden macOS screen capture recovery, lifecycle handling, and wake throttling.</li>
+    <li>Improve image sharpness for copied long replies and stabilize streamed output and search fields.</li>
+    <li>Fix ACP session launch arguments, plugin stop notifications, model picker labels, and Persistent mode translation for ChatGPT.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.1.4">
     <h2 class="plain"><a href="#v2.1.4">2.1.4</a></h2>
     <p>New</p>

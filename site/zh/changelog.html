@@ -29,6 +29,34 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.1.5">
+    <h2 class="plain"><a href="#v2.1.5">2.1.5</a></h2>
+    <ul>
+    <li>Generic ACP 插件可按会话选择设置中的 ACP Agent，并保留参数、环境、远程主机和 registry 配置。</li>
+    <li>支持 Gemini API Key、自定义网关鉴权，以及 Antigravity 和 Codex 的多账号协议。</li>
+    <li>支持按模型切换 Fast 模式、选择上下文窗口，并升级官方 Codex 插件到 API v2。</li>
+    <li>Fast IDE 可从源代码管理面板重新扫描项目仓库。</li>
+    <li>支持拖动模型选择器中的来源，自定义排序。</li>
+    <li>重做技能和 Stash 视图，并支持签名插件 registry 热更新。</li>
+    <li>所有插件统一桥接 MCP、技能、规则和用量信息。</li>
+    <li>支持在插件页安装自定义 Agent 和模型供应商插件，并支持多内核 Agent 插件。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>缓存模型选项、插件图标和品牌查询，降低空闲 StepClock 的开销。</li>
+    <li>优化双栏模型选择器、Customize、Stash、Plugins 搜索和布局体验。</li>
+    <li>支持本地插件通过内部远程 MCP 运行，并改进多浏览器配置文件路由。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>改进 Windows 可执行文件和 .cmd shim 的解析。</li>
+    <li>修复插件启动同步、技能目录发现、斜杠命令展开和旧版远程回退。</li>
+    <li>修复 macOS 屏幕捕获的休眠恢复、生命周期和唤醒节流问题。</li>
+    <li>改进长回复复制为图片时的清晰度，以及流式输出和界面搜索字段的稳定性。</li>
+    <li>修复 ACP 会话启动参数、插件停止通知、模型选择器显示和 ChatGPT Persistent 模式转换。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.1.4">
     <h2 class="plain"><a href="#v2.1.4">2.1.4</a></h2>
     <p>新功能</p>
