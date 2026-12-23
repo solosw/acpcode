@@ -3,6 +3,7 @@ import 'package:path/path.dart' as p;
 
 import '../../models/secret_store.dart';
 import '../../settings/user_settings.dart';
+import '../acp_agents.dart';
 import '../kernel_types.dart';
 import 'bun_runtime.dart';
 import 'kernel_plugin_manager_stub.dart'
@@ -62,6 +63,27 @@ abstract class KernelPluginManager extends ChangeNotifier {
     if (identical(_current, value)) return;
     _current = value;
     _currentChanges.notify();
+  }
+
+  static const genericAcpId = 'generic-acp';
+
+  AcpAgents? get acpAgents => null;
+
+  String? get genericAcpAgentId {
+    final config = configOf(genericAcpId);
+    if (config['agentId'] case final String id when id.trim().isNotEmpty) {
+      return id.trim();
+    }
+    if (config['command'] case final String command
+        when command.trim().isNotEmpty) {
+      return null;
+    }
+    return acpAgents?.agents
+        .where(
+          (agent) => agent.command.trim().isNotEmpty || agent.registry != null,
+        )
+        .singleOrNull
+        ?.id;
   }
 
   static const configKeyPrefix = 'kernels.config.';
@@ -448,6 +470,7 @@ KernelPluginManager createKernelPluginManager({
   String? hostDirOverride,
   String Function()? readLocale,
   bool autoCheckRegistry = false,
+  AcpAgents? acpAgents,
 }) => platform.createKernelPluginManager(
   settings: settings,
   secrets: secrets,
@@ -458,6 +481,7 @@ KernelPluginManager createKernelPluginManager({
   hostDirOverride: hostDirOverride,
   readLocale: readLocale,
   autoCheckRegistry: autoCheckRegistry,
+  acpAgents: acpAgents,
 );
 
 class _CurrentNotifier extends ChangeNotifier {

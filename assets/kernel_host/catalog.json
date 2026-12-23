@@ -56,6 +56,35 @@
     "protocolMode": "events"
   },
   {
+    "id": "generic-acp",
+    "name": "@baocode/kernel-generic-acp",
+    "label": "Generic ACP",
+    "description": {
+      "en": "Run an ACP Agent configured in BaoCode",
+      "zh": "运行已在 BaoCode 中配置的 ACP Agent",
+      "vi": "Chạy tác nhân ACP đã cấu hình trong BaoCode"
+    },
+    "source": "bundled:generic-acp",
+    "bundled": true,
+    "supportsRemote": true,
+    "protocol": "acp",
+    "capabilities": [
+      "model",
+      "mode",
+      "permission",
+      "commands",
+      "context",
+      "usage",
+      "watchEdits",
+      "images",
+      "catalog",
+      "mcp",
+      "remote"
+    ],
+    "version": "0.1.0",
+    "protocolMode": "events"
+  },
+  {
     "id": "antigravity",
     "name": "@baocode/kernel-antigravity",
     "version": "0.1.1",

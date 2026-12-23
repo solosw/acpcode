@@ -33,6 +33,7 @@ export interface AcpKernelOptions {
     cwd: string,
     settings: Record<string, string>,
     purpose?: AcpLaunchPurpose,
+    instanceId?: string,
   ) => Promise<AcpLaunchSpec> | AcpLaunchSpec;
   defaultModes?: KernelOption[];
   defaultModels?: KernelOption[];

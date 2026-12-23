@@ -280,7 +280,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
        _prePlanMode = (launch.permissionMode ?? 'default') == 'plan'
            ? 'default'
            : (launch.permissionMode ?? 'default'),
-       _model = launch.model == pluginDefaultModelId ? null : launch.model,
+       _model =
+           launch.model == pluginDefaultModelId ||
+               parseGenericAcpAgentModel(
+                     parsePluginModelRef(launch.model)?.modelId ?? '',
+                   ) !=
+                   null
+           ? null
+           : launch.model,
        _effort = launch.effort,
        _contextSize = launch.autocompact != null && launch.autocompact! > 0
            ? '${launch.autocompact}'
@@ -437,8 +444,19 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   bool get _acceptsLegacyAgySession =>
       pluginId == 'antigravity' || legacyKernelIds.contains('antigravity-acp');
 
-  bool _matchesKernelId(Object? id) =>
-      id == pluginId || (id is String && legacyKernelIds.contains(id));
+  String? get _acpAgentId {
+    if (pluginId != KernelPluginManager.genericAcpId) return null;
+    final ref = parsePluginModelRef(launch.model);
+    return ref == null ? null : parseGenericAcpAgentModel(ref.modelId);
+  }
+
+  bool _matchesKernelId(Object? id, Object? agentId) {
+    if (id != pluginId && (id is! String || !legacyKernelIds.contains(id))) {
+      return false;
+    }
+    if (pluginId != KernelPluginManager.genericAcpId) return true;
+    return agentId == _acpAgentId;
+  }
 
   final StreamController<Map<String, Object?>> _out =
       StreamController.broadcast();
@@ -544,7 +562,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   void _loadSyncState() {
     bool applyEntry(Map<Object?, Object?> entry) {
       final type = entry['type'];
-      if (type == syncType && _matchesKernelId(entry['kernelId'])) {
+      if (type == syncType &&
+          _matchesKernelId(entry['kernelId'], entry['agentId'])) {
         final remote = entry['remoteSessionId'];
         if (remote is! String || remote.isEmpty) {
           // Without a resumable remote session id, the next plugin instance
@@ -1192,6 +1211,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _store.note({
           'type': syncType,
           'kernelId': pluginId,
+          'agentId': ?_acpAgentId,
           'remoteSessionId': _remoteSessionId,
           'syncedUuid': _syncedUuid,
         });
@@ -1204,6 +1224,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         _store.note({
           'type': syncType,
           'kernelId': pluginId,
+          'agentId': ?_acpAgentId,
           'remoteSessionId': null,
           'syncedUuid': null,
         });
@@ -1409,6 +1430,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             cwd: launch.cwd,
           );
     final settings = <String, String>{
+      ...?_acpAgentId == null
+          ? null
+          : {'acpAgentId': _acpAgentId!},
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,
@@ -3657,7 +3681,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
     _store.note(entry);
     final type = entry['type'];
-    if (type == syncType && _matchesKernelId(entry['kernelId'])) {
+    if (type == syncType &&
+        _matchesKernelId(entry['kernelId'], entry['agentId'])) {
       final remote = entry['remoteSessionId'];
       if (remote is String && remote.isNotEmpty) {
         _remoteSessionId = remote;

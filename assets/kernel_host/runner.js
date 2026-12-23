@@ -453,6 +453,25 @@ async function main() {
       }
       return false;
     },
+    async resolveAcpLaunch(cwd, instanceId) {
+      const result = await requestHost("host/resolveAcpLaunch", {
+        ...cwd === undefined ? {} : { cwd },
+        ...instanceId === undefined ? {} : { instanceId }
+      });
+      if (!result || typeof result !== "object") {
+        throw new Error("Host returned an invalid ACP launch spec");
+      }
+      const spec = result;
+      if (typeof spec.command !== "string" || !Array.isArray(spec.args)) {
+        throw new Error("Host returned an invalid ACP launch spec");
+      }
+      return {
+        command: spec.command,
+        args: spec.args.filter((item) => typeof item === "string"),
+        ...spec.env && typeof spec.env === "object" ? { env: spec.env } : {},
+        ...typeof spec.cwd === "string" ? { cwd: spec.cwd } : {}
+      };
+    },
     async beforeEdit(instanceId, path) {
       await requestHost("host/beforeEdit", { instanceId, path });
     },

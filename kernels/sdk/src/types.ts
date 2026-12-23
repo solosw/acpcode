@@ -1147,6 +1147,15 @@ export interface KernelHostContext {
   hostInfo: PluginHostInfo;
   log(level: LogLevel, message: string, data?: unknown): void;
   openUrl(url: string): Promise<boolean>;
+  resolveAcpLaunch?(
+    cwd?: string,
+    instanceId?: string,
+  ): Promise<{
+    command: string;
+    args: string[];
+    env?: Record<string, string | undefined>;
+    cwd?: string;
+  }>;
   beforeEdit(instanceId: string, path: string): Promise<void>;
   afterEdit(instanceId: string, path: string): Promise<void>;
   onConfigUpdated(cb: (update: ConfigUpdateEvent) => void): () => void;

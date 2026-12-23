@@ -10,6 +10,18 @@ const pluginModelPrefix = '@plugin:';
 /// models are loaded or when the user has not chosen one.
 const pluginDefaultModelId = 'default';
 
+/// Model id prefix used by Generic ACP options to select a configured Agent.
+const genericAcpAgentModelPrefix = 'agent:';
+
+String genericAcpAgentModelId(String agentId) =>
+    '$genericAcpAgentModelPrefix$agentId';
+
+String? parseGenericAcpAgentModel(String modelId) {
+  if (!modelId.startsWith(genericAcpAgentModelPrefix)) return null;
+  final id = modelId.substring(genericAcpAgentModelPrefix.length);
+  return id.isEmpty ? null : id;
+}
+
 const _pluginGroupPrefix = 'plugin:';
 
 /// Builds a model ref selecting [modelId] on [pluginId].

@@ -659,6 +659,35 @@ async function main(): Promise<void> {
       }
       return false;
     },
+    async resolveAcpLaunch(
+      cwd?: string,
+      instanceId?: string,
+    ): Promise<{
+      command: string;
+      args: string[];
+      env?: Record<string, string | undefined>;
+      cwd?: string;
+    }> {
+      const result = await requestHost("host/resolveAcpLaunch", {
+        ...(cwd === undefined ? {} : { cwd }),
+        ...(instanceId === undefined ? {} : { instanceId }),
+      });
+      if (!result || typeof result !== "object") {
+        throw new Error("Host returned an invalid ACP launch spec");
+      }
+      const spec = result as Record<string, unknown>;
+      if (typeof spec.command !== "string" || !Array.isArray(spec.args)) {
+        throw new Error("Host returned an invalid ACP launch spec");
+      }
+      return {
+        command: spec.command,
+        args: spec.args.filter((item): item is string => typeof item === "string"),
+        ...(spec.env && typeof spec.env === "object"
+          ? { env: spec.env as Record<string, string | undefined> }
+          : {}),
+        ...(typeof spec.cwd === "string" ? { cwd: spec.cwd } : {}),
+      };
+    },
     async beforeEdit(instanceId: string, path: string): Promise<void> {
       await requestHost("host/beforeEdit", { instanceId, path });
     },

@@ -4495,6 +4495,12 @@ class ClaudeCodeKernel
     if (manager == null) return null;
     final first = manager.enabledPlugins.where(_pluginOffered).firstOrNull;
     if (first == null) return null;
+    if (first.id == KernelPluginManager.genericAcpId) {
+      final agentId = manager.genericAcpAgentId;
+      if (agentId != null) {
+        return pluginModelRef(first.id, genericAcpAgentModelId(agentId));
+      }
+    }
     final cached = manager.cachedModelsOf(first.id);
     return cached.isEmpty
         ? pluginModelRef(first.id)
@@ -4599,6 +4605,10 @@ class ClaudeCodeKernel
       final canonical =
           KernelPluginManager.current?.findByKernelId(ref.pluginId)?.id ??
           ref.pluginId;
+      final agentId = parseGenericAcpAgentModel(ref.modelId);
+      if (canonical == KernelPluginManager.genericAcpId && agentId != null) {
+        return 'plugin:$canonical:agent:$agentId';
+      }
       return 'plugin:$canonical';
     }
     return switch (_resolveCustom(normalized)) {
@@ -5014,8 +5024,51 @@ class ClaudeCodeKernel
         plugin.manifest.label,
         iconBuilder: iconBuilder,
       );
-      final cached = manager.cachedModelsOf(plugin.id);
       var sawSelected = false;
+      final acpAgents = manager.acpAgents;
+      if (plugin.id == KernelPluginManager.genericAcpId && acpAgents != null) {
+        final agents = [
+          for (final agent in acpAgents.agents)
+            if (agent.command.trim().isNotEmpty || agent.registry != null)
+              agent,
+        ];
+        if (agents.isNotEmpty) {
+          for (final agent in agents) {
+            final ref = pluginModelRef(
+              plugin.id,
+              genericAcpAgentModelId(agent.id),
+            );
+            if (selectedRef?.pluginId == plugin.id &&
+                selectedRef?.modelId == genericAcpAgentModelId(agent.id)) {
+              sawSelected = true;
+            }
+            options.add(
+              KernelOption(
+                ref,
+                agent.label,
+                Icons.hub_outlined,
+                agent.description,
+                iconBuilder: iconBuilder,
+                group: group,
+              ),
+            );
+          }
+          if (selectedRef?.pluginId == plugin.id && !sawSelected) {
+            options.add(
+              KernelOption(
+                pluginModelRef(plugin.id, selectedRef!.modelId),
+                selectedRef.modelId,
+                Icons.hub_outlined,
+                '',
+                iconBuilder: iconBuilder,
+                group: group,
+              ),
+            );
+          }
+          continue;
+        }
+      }
+      final cached = manager.cachedModelsOf(plugin.id);
       if (cached.isEmpty) {
         final ref = pluginModelRef(plugin.id);
         if (selectedRef?.pluginId == plugin.id &&

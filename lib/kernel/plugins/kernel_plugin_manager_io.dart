@@ -13,13 +13,18 @@ import 'package:path/path.dart' as p;
 import '../../models/secret_store.dart';
 import '../../platform/data_dir.dart'
     show DataDirectory, expandDataDirectory, writeFileAtomically;
+import '../../remote/remote_acp_registry.dart';
 import '../../remote/remote_location.dart' show RemoteLocation;
+import '../../remote/ssh_host.dart';
 import '../../settings/user_settings.dart';
 import '../../update/update_settings.dart' show UpdateMode;
 import '../../update/update_signature.dart' show updatePublicKey;
 import '../../update/version.dart' show AppVersion, currentAppVersion;
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
+import '../acp/acp_agent.dart';
+import '../acp_agents.dart';
+import '../acp_registry.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import 'kernel_plugin_manager.dart';
@@ -41,6 +46,7 @@ KernelPluginManager createKernelPluginManager({
   String? hostDirOverride,
   String Function()? readLocale,
   bool autoCheckRegistry = false,
+  AcpAgents? acpAgents,
 }) => IoKernelPluginManager(
   settings: settings,
   secrets: secrets,
@@ -51,6 +57,7 @@ KernelPluginManager createKernelPluginManager({
   hostDirOverride: hostDirOverride,
   readLocale: readLocale,
   autoCheckRegistry: autoCheckRegistry,
+  acpAgents: acpAgents,
 );
 
 /// Desktop [KernelPluginManager] storing metadata in
@@ -60,6 +67,7 @@ KernelPluginManager createKernelPluginManager({
 class IoKernelPluginManager extends KernelPluginManager {
   IoKernelPluginManager({
     this._settings,
+    this._acpAgents,
     SecretStore? secrets,
     BunRuntime? bun,
     String? kernelsDir,
@@ -121,9 +129,13 @@ class IoKernelPluginManager extends KernelPluginManager {
           appVersion: _appVersion,
           hostApi: _hostApi,
         );
+    _acpAgents?.addListener(_acpAgentsChanged);
   }
 
   final UserSettings? _settings;
+  final AcpAgents? _acpAgents;
+  @override
+  AcpAgents? get acpAgents => _acpAgents;
   final SecretStore _secrets;
   @override
   final BunRuntime bun;
@@ -361,8 +373,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     _registryCheckTimer?.cancel();
     _registryCheckTimer = null;
     _quotaChanges.dispose();
+    _acpAgents?.removeListener(_acpAgentsChanged);
     super.dispose();
   }
+
+  void _acpAgentsChanged() => _notify();
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -759,10 +774,25 @@ class IoKernelPluginManager extends KernelPluginManager {
         remoteHost: remoteHost,
       )!,
     );
+    final isGenericAcp = record.id == KernelPluginManager.genericAcpId;
+    var boundAgentId = isGenericAcp
+        ? (context.settings['acpAgentId'] ?? genericAcpAgentId)
+        : null;
+    Map<String, Object?>? legacyLaunch;
     return PluginKernel(
       descriptor: descriptor,
       context: context,
       process: resolvedProcess,
+      resolveAcpLaunch: isGenericAcp
+          ? (cwd) async {
+              if (legacyLaunch case final spec?) return spec;
+              final id = boundAgentId ?? genericAcpAgentId;
+              final spec = await _resolveAcpLaunch(id, cwd, host: remoteHost);
+              boundAgentId = id;
+              if (id == null) legacyLaunch = spec;
+              return spec;
+            }
+          : null,
       initialCapabilities:
           _liveCapabilities[record.id] ?? record.manifest.capabilities,
     );
@@ -2479,6 +2509,78 @@ class IoKernelPluginManager extends KernelPluginManager {
     return _remoteProcessFor(host, record);
   }
 
+  Future<Map<String, Object?>> _resolveAcpLaunch(
+    String? agentId,
+    String? cwd, {
+    String? host,
+  }) async {
+    if (agentId == null) {
+      final config = configOf(KernelPluginManager.genericAcpId);
+      if (config['command'] case final String command
+          when command.trim().isNotEmpty) {
+        return {
+          'command': command.trim(),
+          'args': switch (config['args']) {
+            final String args when args.trim().isNotEmpty => List<String>.from(
+              jsonDecode(args) as List,
+            ),
+            _ => const <String>[],
+          },
+          'env': switch (config['environment']) {
+            final String env when env.trim().isNotEmpty =>
+              Map<String, String>.from(jsonDecode(env) as Map),
+            _ => const <String, String>{},
+          },
+          'cwd': ?cwd,
+        };
+      }
+      throw StateError('Select an ACP Agent in the Generic ACP settings.');
+    }
+    final agents = _acpAgents?.agents ?? const <AcpAgentConfig>[];
+    AcpAgentConfig? agent;
+    for (final candidate in agents) {
+      if (candidate.id == agentId) {
+        agent = candidate;
+        break;
+      }
+    }
+    if (agent == null) {
+      throw StateError(
+        'ACP agent "$agentId" is not configured in Settings → Agents.',
+      );
+    }
+    if (cwd != null &&
+        RemoteLocation.isRemote(cwd) &&
+        RemoteLocation.hostOf(cwd) != host) {
+      throw StateError('The ACP Agent must run on the workspace host.');
+    }
+    final config = agent.forHost(host);
+    var command = config.command;
+    var arguments = config.arguments;
+    var environment = config.environment;
+    if (config.registry case final entry?) {
+      final installer = host == null
+          ? const AcpRegistry()
+          : RemoteAcpRegistry(
+              await SshHosts.instance[host].ready,
+              host: SshHosts.instance[host],
+            );
+      final resolved = await installer.resolve(entry);
+      command = resolved.command;
+      arguments = [...resolved.arguments, ...arguments];
+      environment = {...resolved.environment, ...environment};
+    }
+    if (command.trim().isEmpty) {
+      throw StateError('ACP agent "${agent.label}" has no launch command.');
+    }
+    return {
+      'command': command,
+      'args': arguments,
+      'env': environment,
+      if (cwd != null) 'cwd': RemoteLocation.pathOf(cwd),
+    };
+  }
+
   PluginProcess _processFor(InstalledPluginRecord record) {
     return _processes.putIfAbsent(record.id, () {
       final dir = _installer.installDirFor(record);
@@ -2506,6 +2608,9 @@ class IoKernelPluginManager extends KernelPluginManager {
         pluginDataDir: _installer.dataDirFor(record.id),
         logsDir: _logsDir,
         readConfig: () => configOf(record.id),
+        resolveAcpLaunch: record.id == KernelPluginManager.genericAcpId
+            ? (cwd) => _resolveAcpLaunch(genericAcpAgentId, cwd)
+            : null,
         readSecrets: () => secretsOf(record.id),
         readLocale: _readLocale,
         readEnvironment: _environment,
@@ -2556,6 +2661,9 @@ class IoKernelPluginManager extends KernelPluginManager {
         pluginDataDir: _installer.dataDirFor(record.id),
         logsDir: _logsDir,
         readConfig: () => configOf(record.id),
+        resolveAcpLaunch: record.id == KernelPluginManager.genericAcpId
+            ? (cwd) => _resolveAcpLaunch(genericAcpAgentId, cwd, host: host)
+            : null,
         readSecrets: () => secretsOf(record.id),
         readLocale: _readLocale,
         onOpenUrl: _onOpenUrl,

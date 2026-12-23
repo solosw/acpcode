@@ -7,6 +7,8 @@ import 'package:bao_remote/lsp_install.dart' show extractTar;
 import 'package:baocode/chat/chat_models.dart';
 import 'package:baocode/customize/customization_store.dart';
 import 'package:baocode/customize/customizations.dart';
+import 'package:baocode/kernel/acp/acp_agent.dart';
+import 'package:baocode/kernel/acp_agents.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -23,6 +25,7 @@ import 'package:baocode/kernel/plugins/plugin_skill.dart';
 import 'package:baocode/kernel/plugins/plugin_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/swarm/swarm_model.dart';
 import 'package:flutter/material.dart' show Colors, FileImage, Icon, Image;
 import 'package:flutter_svg/flutter_svg.dart';
@@ -81,6 +84,7 @@ IoKernelPluginManager _createManager({
   String? dataDir,
   Map<String, String>? environment,
   String Function()? readLocale,
+  AcpAgents? acpAgents,
   Duration modelRefreshTimeout = const Duration(seconds: 12),
 }) {
   final kernelsDir = p.join(temp.path, 'kernels');
@@ -101,6 +105,7 @@ IoKernelPluginManager _createManager({
     bun: bun,
     runtimeAssets: assets,
     readLocale: readLocale,
+    acpAgents: acpAgents,
     environment: () async => env,
     modelRefreshTimeout: modelRefreshTimeout,
   );
@@ -262,16 +267,27 @@ void main() {
   group('Real bundled host + real Bun E2E', skip: bunSkip, () {
     late Directory temp;
     late IoKernelPluginManager manager;
+    late UserSettings settings;
+    late AcpAgents acpAgents;
 
     setUp(() async {
       temp = Directory.systemTemp.createTempSync('plg-e2e-live-');
-      manager = _createManager(temp: temp, hostDir: hostDir, bunPath: bunPath!);
+      settings = UserSettings(p.join(temp.path, 'settings.json'));
+      acpAgents = AcpAgents(settings);
+      manager = _createManager(
+        temp: temp,
+        hostDir: hostDir,
+        bunPath: bunPath!,
+        acpAgents: acpAgents,
+      );
       await manager.initialize();
     });
 
     tearDown(() async {
       await manager.disposeAll();
       manager.dispose();
+      acpAgents.dispose();
+      settings.dispose();
       await disposeAllPluginProcesses();
       if (temp.existsSync()) temp.deleteSync(recursive: true);
     });
@@ -310,9 +326,13 @@ void main() {
       expect(paths.bundledArchivePath, p.join(hostDir, 'bundled.tar.gz'));
       expect(paths.catalogPath, p.join(hostDir, 'catalog.json'));
 
-      // Catalog contains the official plugins (codex & antigravity).
-      expect(manager.catalog, hasLength(2));
-      expect(manager.catalog.map((e) => e.id), ['codex', 'antigravity']);
+      expect(
+        manager.catalog.map((e) => e.id),
+        unorderedEquals(['codex', 'antigravity', 'generic-acp']),
+      );
+      final entriesWithFileIcons = manager.catalog.where(
+        (entry) => entry.icon is FilePluginIcon,
+      );
       final iconDir = manager.catalogIconDir;
       expect(iconDir, isNotNull);
       expect(Directory(iconDir!).existsSync(), isTrue);
@@ -327,11 +347,10 @@ void main() {
       expect(codexDir, isNotNull);
       expect(File(p.join(codexDir!, 'package.json')).existsSync(), isTrue);
 
-      // catalogIconOf returns valid icon widgets for all official plugins on
-      // both dark (light foreground) and light (dark foreground) themes.
+      // Check bundled file icons on both light and dark themes.
       var darkVariantCount = 0;
       var svgIconCount = 0;
-      for (final entry in manager.catalog) {
+      for (final entry in entriesWithFileIcons) {
         final builder = manager.catalogIconOf(entry);
         expect(
           builder,
@@ -398,7 +417,7 @@ void main() {
         unpackDir.path,
       );
       var archiveIconCount = 0;
-      for (final entry in manager.catalog) {
+      for (final entry in entriesWithFileIcons) {
         final dir = p.join(unpackDir.path, entry.id);
         final fileSpec = entry.icon! as FilePluginIcon;
         if (!fileSpec.isSvg) {
@@ -429,8 +448,129 @@ void main() {
       }
       expect(
         archiveIconCount,
-        greaterThanOrEqualTo(manager.catalog.length + darkVariantCount),
+        greaterThanOrEqualTo(entriesWithFileIcons.length + darkVariantCount),
       );
+    });
+
+    test('bundled Generic ACP selects the sole Agent and keeps sessions on their original Agent after retry', () async {
+      final agentScript = File(p.join(temp.path, 'test-acp.js'));
+      agentScript.writeAsStringSync(r'''
+import { createInterface } from 'node:readline';
+
+const send = (msg) => console.log(JSON.stringify({ jsonrpc: '2.0', ...msg }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line);
+  if (id == null) continue;
+  switch (method) {
+    case 'initialize':
+      send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      break;
+    case 'session/new':
+      send({ id, result: { sessionId: params.cwd } });
+      break;
+    case 'session/prompt':
+      send({ method: 'session/update', params: {
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: [
+            process.argv[2],
+            process.env.TEST_ACP_AGENT,
+            process.cwd() === params.sessionId ? 'cwd matches' : 'wrong cwd',
+          ].join('|') },
+        },
+      } });
+      send({ id, result: { stopReason: 'end_turn' } });
+      break;
+    default:
+      send({ id, error: { code: -32601, message: 'Method not found' } });
+  }
+}
+''');
+      final cwd = Directory(p.join(temp.path, 'workspace'))..createSync();
+      final selected = AcpAgentConfig(
+        id: 'selected-agent',
+        label: 'Selected Agent',
+        command: bunPath!,
+        arguments: [agentScript.path, 'arg with spaces'],
+        environment: {'TEST_ACP_AGENT': 'saved environment'},
+      );
+      final other = AcpAgentConfig(
+        id: 'other-agent',
+        label: 'Other Agent',
+        command: bunPath,
+        arguments: [agentScript.path, 'other arg'],
+        environment: {'TEST_ACP_AGENT': 'other environment'},
+      );
+      await acpAgents.save([selected]);
+      const pluginId = KernelPluginManager.genericAcpId;
+      await manager.install(const BundledPluginSource(pluginId));
+      expect(manager.configOf(pluginId), isEmpty);
+      expect(manager.genericAcpAgentId, selected.id);
+      final workspace = cwd.resolveSymbolicLinksSync();
+      final first = manager.createSession(
+        pluginId,
+        KernelContext(cwd: workspace),
+      )!;
+      addTearDown(() async {
+        first.dispose();
+        await first.stopped;
+      });
+
+      final prepared = first.events.firstWhere(
+        (event) =>
+            event is KernelInfoChanged &&
+            first.health.status == KernelHealthStatus.ready,
+      );
+      first.prepare();
+      await prepared.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => fail(
+          'prepared: ${first.health.status} ${first.health.message} ${first.health.detail}',
+        ),
+      );
+
+      await acpAgents.save([selected, other]);
+      expect(manager.genericAcpAgentId, isNull);
+      await manager.updateConfig(pluginId, {'agentId': other.id});
+      expect(manager.genericAcpAgentId, other.id);
+
+      final retried = first.events.firstWhere(
+        (event) =>
+            event is KernelInfoChanged &&
+            first.health.status == KernelHealthStatus.ready,
+      );
+      first.restart();
+      final secondReply = _runPluginTurn(
+        manager,
+        pluginId,
+        'Hello',
+        cwd: workspace,
+      );
+      await retried.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () => fail(
+          'retried: ${first.health.status} ${first.health.message} ${first.health.detail}',
+        ),
+      );
+      final text = StringBuffer();
+      final firstReply = first.events.firstWhere((event) {
+        if (event is TextDelta) text.write(event.text);
+        if (event is ItemUpserted && event.item is NoticeItem) {
+          expect(
+            (event.item as NoticeItem).kind,
+            isNot(NoticeKind.error),
+            reason: (event.item as NoticeItem).text,
+          );
+        }
+        return event is TurnEnded && event.turnId == 'retry-check';
+      });
+      first.send(const KernelTurn(id: 'retry-check', text: 'Hello'));
+      final ended =
+          await firstReply.timeout(const Duration(seconds: 10)) as TurnEnded;
+      expect(ended.interrupted, isFalse);
+      expect(text.toString(), 'arg with spaces|saved environment|cwd matches');
+      expect(await secondReply, 'other arg|other environment|cwd matches');
     });
 
     test('installs bundled:antigravity offline with icon.png, claude-stream, supportsRemote, and legacyKernelIds', () async {
@@ -814,6 +954,7 @@ export default defineKernel({
             ),
           ],
         ),
+        mcpServersLoader: () async => const [],
         createKernel: (ctx) => localMgr.createSession('brief-skill', ctx)!,
       );
       final mcpCalls = <Map<String, Object?>>[];

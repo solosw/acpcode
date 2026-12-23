@@ -31,6 +31,7 @@ class PluginSessionHooks {
     this.onMcpCall,
     this.onStoreNote,
     this.onReadStoreChain,
+    this.resolveAcpLaunch,
   });
 
   final void Function(Object? event) onEvent;
@@ -46,6 +47,7 @@ class PluginSessionHooks {
   onMcpCall;
   final void Function(String op, Map<String, Object?> entry)? onStoreNote;
   final Future<PluginStoreChainSnapshot> Function()? onReadStoreChain;
+  final Future<Map<String, Object?>> Function(String? cwd)? resolveAcpLaunch;
 }
 
 /// Reaps leftover plugin host processes from a previous crashed run.
@@ -71,6 +73,7 @@ class PluginProcess {
     Future<RemotePluginLaunch> Function()? remoteLauncher,
     this._hostInfo,
     this._readConfig,
+    this._resolveAcpLaunch,
     this._readSecrets,
     this._readLocale,
     Future<Map<String, String>> Function()? readEnvironment,
@@ -157,6 +160,7 @@ class PluginProcess {
   final Future<RemotePluginLaunch> Function()? _remoteLauncher;
   final PluginHostInfo? _hostInfo;
   final Map<String, Object?> Function()? _readConfig;
+  final Future<Map<String, Object?>> Function(String? cwd)? _resolveAcpLaunch;
   final Future<Map<String, String>> Function()? _readSecrets;
   final String Function()? _readLocale;
   final Future<Map<String, String>> Function() _readEnvironment;
@@ -502,6 +506,27 @@ class PluginProcess {
         await _sessions[instanceId]?.onAfterEdit?.call(path);
       }
       return const {'ok': true};
+    };
+
+    peer.handlers['host/resolveAcpLaunch'] = (params, _) async {
+      if (params is! Map) {
+        throw const FormatException(
+          'host/resolveAcpLaunch requires an object.',
+        );
+      }
+      final cwd = params['cwd'];
+      final instanceId = params['instanceId'];
+      if (cwd is! String && cwd != null ||
+          instanceId is! String && instanceId != null) {
+        throw const FormatException('Invalid ACP launch request.');
+      }
+      final resolver = instanceId == null
+          ? _resolveAcpLaunch
+          : _sessions[instanceId]?.resolveAcpLaunch;
+      if (resolver == null) {
+        throw UnsupportedError('ACP launch resolution is not supported.');
+      }
+      return await resolver(cwd as String?);
     };
 
     peer.handlers['host/openUrl'] = (params, _) async {

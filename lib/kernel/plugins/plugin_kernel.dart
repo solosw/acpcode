@@ -43,6 +43,7 @@ class PluginKernel
     required this.context,
     required this.process,
     Set<KernelCapability> initialCapabilities = const {},
+    this._resolveAcpLaunch,
     String? instanceId,
   }) : _capabilities = Set.of(initialCapabilities),
        instanceId =
@@ -57,6 +58,7 @@ class PluginKernel
   final KernelContext context;
   final PluginProcess process;
   final String instanceId;
+  final Future<Map<String, Object?>> Function(String? cwd)? _resolveAcpLaunch;
 
   final Map<String, String> _pendingSettings = {};
   final Map<String, ({String id, String? model})> _pendingSelects = {};
@@ -798,6 +800,7 @@ class PluginKernel
         onEvent: _handleEvent,
         onState: _applyStateRaw,
         onProcessExit: _handleProcessExit,
+        resolveAcpLaunch: _resolveAcpLaunch,
         onBeforeEdit: (path) async => _editWatch?.beforeEdit(path),
         onAfterEdit: (path) async => _editWatch?.afterEdit(path),
         onStream: (message) {

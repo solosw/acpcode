@@ -1,0 +1,39 @@
+{
+  "name": "@baocode/kernel-generic-acp",
+  "version": "0.1.0",
+  "description": "BaoCode generic Agent Client Protocol kernel plugin",
+  "type": "module",
+  "license": "GPL-3.0-only",
+  "main": "./src/index.ts",
+  "exports": { ".": "./src/index.ts" },
+  "files": ["src", "README.md"],
+  "peerDependencies": {
+    "@baocode/kernel-sdk": "^0.1.0",
+    "@baocode/kernel-acp": "^0.1.0"
+  },
+  "baocode": {
+    "type": "kernel",
+    "apiVersion": 2,
+    "id": "generic-acp",
+    "label": "Generic ACP",
+    "description": {
+      "en": "Run an ACP Agent configured in BaoCode",
+      "zh": "运行已在 BaoCode 中配置的 ACP Agent",
+      "vi": "Chạy tác nhân ACP đã cấu hình trong BaoCode"
+    },
+    "entry": "./src/index.ts",
+    "protocol": "acp",
+    "protocolMode": "events",
+    "supportsRemote": true,
+    "capabilities": ["model", "mode", "permission", "commands", "context", "usage", "watchEdits", "images", "catalog", "mcp", "remote"],
+    "platforms": ["macos", "windows", "linux"],
+    "configSchema": {
+      "agentId": {
+        "type": "string",
+        "required": true,
+        "title": {"en": "ACP Agent", "zh": "ACP Agent", "vi": "Tác nhân ACP"},
+        "description": {"en": "Choose an Agent configured in Settings → Agents.", "zh": "从“设置 → Agents”中选择已配置的 Agent。", "vi": "Chọn một tác nhân đã cấu hình trong Cài đặt → Agents."}
+      }
+    }
+  }
+}

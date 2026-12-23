@@ -3379,6 +3379,52 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         );
 
       case PluginConfigFieldType.string:
+        final agents = widget.manager.acpAgents;
+        if (widget.record.id == KernelPluginManager.genericAcpId &&
+            field.key == 'agentId' &&
+            agents != null) {
+          return ListenableBuilder(
+            listenable: agents,
+            builder: (context, _) {
+              final draft = _textDraft[field.key]?.trim();
+              final selected = draft == null || draft.isEmpty
+                  ? widget.manager.genericAcpAgentId
+                  : draft;
+              final options = agents.agents;
+              final shown =
+                  options
+                      .where((agent) => agent.id == selected)
+                      .firstOrNull
+                      ?.label ??
+                  l10n.pluginsConfigSelectPlaceholder;
+              return SettingsRow(
+                label: title,
+                description: options.isEmpty
+                    ? l10n.agentsEmptyDetail
+                    : fieldDescription,
+                trailing: options.isEmpty
+                    ? null
+                    : SettingsDropdown(
+                        current: shown,
+                        semanticLabel: '$fieldTitle: $shown',
+                        entries: () => [
+                          for (final agent in options)
+                            IdeMenuAction(
+                              agent.label,
+                              checked: agent.id == selected,
+                              onSelected: () {
+                                setState(
+                                  () => _textDraft[field.key] = agent.id,
+                                );
+                                unawaited(_saveConfig());
+                              },
+                            ),
+                        ],
+                      ),
+              );
+            },
+          );
+        }
         if (field.secret) {
           final controller = _secretControllers.putIfAbsent(
             field.key,

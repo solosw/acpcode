@@ -282,6 +282,7 @@ Future<void> main(List<String> arguments) async {
           readLocale: () =>
               (locale.locale ?? AppLocale.systemLocale()).toLanguageTag(),
           autoCheckRegistry: !kDebugMode,
+          acpAgents: acpAgents,
         )..remoteBridge = RemotePluginHost.instance;
     unawaited(
       pluginManager

@@ -1271,9 +1271,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     cwd: string,
     settings: Record<string, string>,
     purpose: AcpLaunchPurpose,
+    instanceId?: string,
   ): Promise<AcpLaunchSpec> {
     if (opts.resolveLaunch) {
-      return await opts.resolveLaunch(host, cwd, settings, purpose);
+      return await opts.resolveLaunch(host, cwd, settings, purpose, instanceId);
     }
     const env = buildMergedEnv(host, opts);
     const configuredPath = asString(host.config[binaryConfigKey]);
@@ -2374,6 +2375,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           workspaceRoot,
           desiredSettings,
           "session",
+          ctx.instanceId,
         );
         assertActive();
         currentEnv = buildMergedEnv(host, opts, spec.env);

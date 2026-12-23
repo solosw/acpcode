@@ -1,5 +1,6 @@
 import '../../models/secret_store.dart';
 import '../../settings/user_settings.dart';
+import '../acp_agents.dart';
 import '../kernel_types.dart';
 import 'kernel_plugin_manager.dart';
 
@@ -13,6 +14,7 @@ KernelPluginManager createKernelPluginManager({
   String? hostDirOverride,
   String Function()? readLocale,
   bool autoCheckRegistry = false,
+  AcpAgents? acpAgents,
 }) => _StubKernelPluginManager(bun ?? BunRuntime.instance);
 
 class _StubKernelPluginManager extends KernelPluginManager {

@@ -15,6 +15,7 @@ class PluginSessionHooks {
     this.onMcpCall,
     this.onStoreNote,
     this.onReadStoreChain,
+    this.resolveAcpLaunch,
   });
 
   final void Function(Object? event) onEvent;
@@ -30,6 +31,7 @@ class PluginSessionHooks {
   onMcpCall;
   final void Function(String op, Map<String, Object?> entry)? onStoreNote;
   final Future<PluginStoreChainSnapshot> Function()? onReadStoreChain;
+  final Future<Map<String, Object?>> Function(String? cwd)? resolveAcpLaunch;
 }
 
 Future<void> reapKernelPluginProcesses() async {}
@@ -49,6 +51,7 @@ class PluginProcess {
     Future<RemotePluginLaunch> Function()? remoteLauncher,
     PluginHostInfo? hostInfo,
     Map<String, Object?> Function()? readConfig,
+    Future<Map<String, Object?>> Function(String? cwd)? resolveAcpLaunch,
     Future<Map<String, String>> Function()? readSecrets,
     String Function()? readLocale,
     Future<Map<String, String>> Function()? readEnvironment,
