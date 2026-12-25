@@ -24,7 +24,9 @@ import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/composer/session_model_picker.dart'
     show ModelPickerRailOrderSetting;
+import 'chat/chat_message_marks.dart';
 import 'chat/chat_width.dart';
+import 'chat/marked_message_hue.dart';
 import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
@@ -92,10 +94,12 @@ import 'keybindings/keymap.dart';
 import 'keybindings/vscode_import.dart';
 import 'l10n/l10n.dart';
 import 'models/codex/codex_api.dart' show loadCodexVersion;
-import 'mcp/tools_host.dart' show runToolsStdio, runsToolsStdio, startToolsBridge;
+import 'mcp/tools_host.dart'
+    show runToolsStdio, runsToolsStdio, startToolsBridge;
 import 'models/featured_upstreams.dart';
 import 'models/gateway/gateway_settings.dart';
 import 'models/magpie_follow.dart';
+import 'models/model_display_name.dart' show ModelDisplayNamesSetting;
 import 'models/model_icons.dart';
 import 'models/model_providers.dart';
 import 'models/model_runtime.dart';
@@ -248,6 +252,7 @@ Future<void> main(List<String> arguments) async {
     ).timeout(const Duration(seconds: 1), onTimeout: () {});
     followSettingsFiles(files);
     await LinuxCodeFonts.start();
+    await LinuxCodeFonts.loadUiFallbacks();
     // The channel build's first start: set up before anything else shows.
     await _beginChannelSetup(files);
     _openChannelGate(files);
@@ -662,6 +667,23 @@ void followSettingsFiles(SettingsFiles files) {
           );
         }),
   );
+  // User-defined display names for all models (built-in, provider, and
+  // plugin), stored independently from ProviderModel.label so upstream sync
+  // never overwrites manual renames.
+  ModelDisplayNamesSetting.watch(
+    files.settings,
+    () => files.settings[ModelDisplayNamesSetting.settingKey],
+  );
+  ModelDisplayNamesSetting.write = (displayNames) => unawaited(
+    files.settings
+        .update(
+          ModelDisplayNamesSetting.settingKey,
+          displayNames.isEmpty ? null : displayNames,
+        )
+        .catchError((Object error) {
+          debugPrint('${ModelDisplayNamesSetting.settingKey} not kept: $error');
+        }),
+  );
   // A message edited and sent again: whether the files changed after it
   // go back, asked unless set (there, or in its prompt).
   RewindFilesSetting.current = () =>
@@ -764,7 +786,7 @@ void followSettingsFiles(SettingsFiles files) {
   // user says.
   UsageLedger.current = UsageLedger(
     usageStorageIn(p.join(DataDirectory.current.path, 'usage')),
-  )..follow(files.settings);
+  )..follow(files.settings, storage: files.storage);
   unawaited(UsageLedger.current.prune());
   ModelGateway.current = ModelGateway.settings(
     files.settings,
@@ -808,6 +830,17 @@ void followSettingsFiles(SettingsFiles files) {
   // Settings → Appearance: whether the conversation has a minimap, how
   // opaque its glass is and how much it stretches.
   ChatMinimap.follow(files.settings, (key) => files.settings[key]);
+  // The messages marked for review, shown on the minimap.
+  ChatMessageMarks.follow(
+    files.settings,
+    () => files.settings[ChatMessageMarks.settingKey],
+  );
+  // Settings → Appearance: how far a marked message's colour turns from the
+  // theme's accent hue.
+  MarkedMessageHue.follow(
+    files.settings,
+    () => files.settings[MarkedMessageHue.settingKey],
+  );
   // Settings → Appearance: what an agent and a subagent show running.
   PixelLoaderRole.follow(files.settings, (key) => files.settings[key]);
   // Settings → Appearance: whether the windows are blurred underneath.
@@ -1074,7 +1107,9 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   late final Workspace _workspace =
       widget.workspace ??
       (Workspace(
-        preferences: PreferenceStore.file(),
+        preferences: kIsWeb
+            ? PreferenceStore.file()
+            : PreferenceStore.file(null, true),
         defaultTaskDirectory: prepareDefaultTaskDirectory(),
       )..load());
 
@@ -1085,6 +1120,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
   static final Listenable _codeFont = Listenable.merge([
     CodeFont.families,
     LinuxCodeFonts.resolved,
+    LinuxCodeFonts.resolvedUiFallbacks,
     CodeFont.size,
     CodeFont.ligatures,
     WindowBlur.enabled,
@@ -1288,6 +1324,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
                           QuietView(
                             key: ValueKey(window.viewId),
                             view: view,
+                            shown: window.shown,
                             child: _app(window),
                           ),
                     ],

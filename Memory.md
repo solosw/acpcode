@@ -1,5 +1,6 @@
 | 时间 | 文件夹 | 内容 |
 | --- | --- | --- |
+| 2026-12-25 23:59 +0800 | `main`、`upstream/main`、`assets/kernel_host` | 合并上游 `6448d879` 的 174 个提交，处理 30 个冲突文件。合并前已将 Generic ACP 模型选择独立提交为 `362abdf4`，备份分支 `backup/pre-upstream-6448d879`。保留 2.1.5+71 和本仓库工作流。按 CI 使用 Bun 1.3.14 并通过 --allow-bun-mismatch 重建及校验插件包，脚本固定版本为 1.4.2。严格静态分析、差异检查通过。Flutter 定向 484 通过、6 跳过，网关并发测试一度断开，串行及降低并发的合并回归均通过。远程索引 10 和 Bun 桥接宿主 25 通过。未推送。 |
 | 2026-12-24 23:50 +0800 | `lib/kernel/plugins`、`lib/kernel/claude_code`、`test/kernel/plugins` | 修复 Generic ACP 会话菜单只显示 Agent 的问题。模型按 Agent 发现和缓存，区分同名模型，兼容已有 Agent 选择。同一 Agent 内切换模型沿用当前会话，Agent 不上报模型时可使用默认模型。用打包宿主和 Bun 验证旧版 models 及新版 configOptions。定向测试 89 通过，2 项因外部 CLI 不在测试路径而跳过，严格静态分析通过。改动在本地工作区。 |
 | 2026-12-23 14:19 +0800 | `main`、`origin/main`、`v2.1.5`、GitHub | 已将 `release: 2.1.5` 提交 `0b8334395861fa24756519d898292fa0cf9a9c97` 推送到 `origin/main`，并创建、推送 `v2.1.5` 标签。远程 `main` 和标签均核对指向该提交，工作区干净。远程提示仓库迁移到 `solosw/acpcode`，本次未修改 origin URL。当前环境没有 `gh` 命令，未能通过 CLI 查询 Actions 或 GitHub Release 页面。 |
 | 2026-12-23 14:17 +0800 | `main`、`pubspec.yaml`、`lib/update/version.dart`、`release-notes`、`site` | 版本由 `2.1.4+70` 提升到 `2.1.5+71`。整理并生成中英文发布说明和站点 changelog。`flutter test test/update/version_test.dart test/tool/build_changelog_test.dart` 通过，共 8 项。`git diff --check` 通过。版本变更已准备提交，暂未创建或推送 `v2.1.5` 标签。 |

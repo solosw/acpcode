@@ -22,6 +22,7 @@ Future<List<GeneratedImage>> generateImages(
   ProviderModel model,
   ImageRequest request, {
   String? session,
+  void Function(ProviderAccount account)? onAccount,
 }) async => throw const UpstreamException('Not available on the web.');
 
 ModelPluginBridge? get modelPluginBridge => null;

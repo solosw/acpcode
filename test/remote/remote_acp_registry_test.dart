@@ -29,6 +29,8 @@ class _Process implements RemoteProcess {
   @override
   Future<int> get exitCode async => code;
   @override
+  String? get exitReason => null;
+  @override
   void write(List<int> bytes) {}
   @override
   Future<void> closeStdin() async {}
@@ -52,6 +54,8 @@ class _Client extends RemoteClient {
     String? cwd,
     Map<String, String>? environment,
     bool login = true,
+    String? role,
+    String? serverId,
   }) async {
     calls.add((command: executable, args: arguments, env: environment));
     if (missingRuntime) throw StateError('Runtime missing');

@@ -26,6 +26,8 @@ class _Process implements RemoteProcess {
   @override
   Future<int> get exitCode => exited.future;
   @override
+  String? get exitReason => null;
+  @override
   void write(List<int> bytes) {}
   @override
   Future<void> closeStdin() {

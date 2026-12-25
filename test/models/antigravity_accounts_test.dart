@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:bao_websearch/bao_websearch.dart';
 import 'package:baocode/models/antigravity/antigravity_accounts_io.dart';
 import 'package:baocode/models/antigravity/antigravity_api.dart';
 import 'package:baocode/models/codex/codex_accounts_io.dart';
@@ -13,28 +14,9 @@ import 'package:baocode/models/proxy/model_proxy.dart';
 import 'package:baocode/models/proxy/translate/antigravity_signature.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/usage/usage_ledger.dart';
-import 'package:bao_websearch/bao_websearch.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 typedef Answer = (int status, List<String> lines);
-
-class _Search extends WebSearch {
-  final queries = <String>[];
-  bool fails = false;
-
-  @override
-  Future<List<SearchHit>> search(
-    String query, {
-    List<String> allowedDomains = const [],
-    List<String> blockedDomains = const [],
-  }) async {
-    queries.add(query);
-    if (fails) throw const SearchException('offline');
-    return [
-      SearchHit('Dart', 'https://dart.dev', 'The language', ['local']),
-    ];
-  }
-}
 
 /// Google's token endpoint and Code Assist, on this machine.
 class FakeGoogle {
@@ -131,12 +113,14 @@ List<String> _stream(String text, {int thoughts = 0}) => [
 
 void main() {
   late FakeGoogle google;
+  late HttpServer searchEngine;
+  late bool searchEngineUp;
+  late List<String> localQueries;
   late MemorySecretStore secrets;
   late ModelProviders providers;
   late AntigravityAccounts accounts;
   late ModelProxy proxy;
   late UsageLedger ledger;
-  late _Search search;
   const a = ProviderAccount(id: 'a@x', email: 'a@x', accountId: 'proj-a');
   const b = ProviderAccount(id: 'b@x', email: 'b@x', accountId: 'proj-b');
 
@@ -145,6 +129,23 @@ void main() {
   setUp(() async {
     HttpOverrides.global = null;
     google = await FakeGoogle.start();
+    searchEngineUp = true;
+    localQueries = <String>[];
+    searchEngine = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    searchEngine.listen((request) async {
+      localQueries.add(request.uri.queryParameters['q'] ?? '');
+      if (!searchEngineUp) {
+        request.response.statusCode = 503;
+      } else {
+        request.response
+          ..headers.contentType = ContentType.html
+          ..write(
+            '<div class="r"><a href="https://local.dart.dev/">Local Dart</a>'
+            '<p>Local search hit</p></div>',
+          );
+      }
+      await request.response.close();
+    });
     ledger = UsageLedger(MemoryUsageStorage());
     secrets = MemorySecretStore({
       ModelProvider.accountRefFor('ag', 'a@x'): 'refresh-a',
@@ -167,14 +168,24 @@ void main() {
       providers: () => providers,
       endpoints: google.endpoints,
     );
-    search = _Search();
     proxy = ModelProxy(
-      webSearch: search,
       provider: (id) => providers.provider(id),
       key: (_) async => null,
       findProxy: (_) => 'DIRECT',
       antigravity: accounts,
       signatures: MemorySignatureStore(),
+      webSearch: WebSearch(
+        engines: [
+          HtmlEngine(
+            'local',
+            'http://127.0.0.1:${searchEngine.port}/search?q={query}',
+            result: 'div.r',
+            title: 'a',
+            link: 'a',
+            snippet: 'p',
+          ),
+        ],
+      ),
       usage: () => ledger,
       token: 'tok',
     );
@@ -183,6 +194,7 @@ void main() {
   tearDown(() async {
     await proxy.close();
     accounts.close();
+    await searchEngine.close(force: true);
     await google.close();
     ledger.dispose();
   });
@@ -413,7 +425,9 @@ void main() {
     expect(provider().account('a@x')?.plan, 'Google AI Pro');
   });
 
-  test('web search forwards googleSearch for Gemini and searches locally for Claude', () async {
+  test(
+    'web search forwards googleSearch for Gemini and searches locally for Claude',
+    () async {
     google.reply = (path, body) => switch (path) {
       '/v1internal:streamGenerateContent' => (
         200,
@@ -464,9 +478,7 @@ void main() {
       {'googleSearch': <String, Object?>{}},
     ]);
 
-    expect(search.queries, isEmpty);
-
-    // Claude does not support native search; the proxy searches locally.
+    // Non-native Antigravity model: answered by local web search, no upstream call.
     final claudeStream = await ask(
       'claude-opus-5-5(high)',
       first: 'Search for: Dart 4',
@@ -475,9 +487,10 @@ void main() {
     expect(claudeStream.status, 200);
     expect(claudeStream.text, isNot(contains('event: error')));
     expect(claudeStream.text, contains('"type":"web_search_tool_result"'));
-    expect(claudeStream.text, contains('https://dart.dev'));
-    expect(claudeStream.text, isNot(contains('web_search_tool_result_error')));
-    expect(search.queries, ['Dart 4']);
+    expect(claudeStream.text, contains('https://local.dart.dev'));
+    expect(claudeStream.text, contains('Local Dart'));
+    expect(localQueries, ['Dart 4']);
+
     final claudeJson = await ask(
       'claude-opus-5-5(high)',
       first: 'Search for: Dart 4',
@@ -487,33 +500,39 @@ void main() {
     expect(claudeJson.status, 200);
     final decoded = jsonDecode(claudeJson.text) as Map;
     final blocks = decoded['content'] as List;
-    expect((blocks[1] as Map)['type'], 'web_search_tool_result');
+    expect(
+      [for (final block in blocks) (block as Map)['type']],
+      ['server_tool_use', 'web_search_tool_result', 'text'],
+    );
     expect((blocks[1] as Map)['content'], [
       {
         'type': 'web_search_result',
-        'title': 'Dart',
-        'url': 'https://dart.dev',
+        'title': 'Local Dart',
+        'url': 'https://local.dart.dev',
         'encrypted_content': '',
         'page_age': null,
       },
     ]);
-    expect(search.queries, ['Dart 4', 'Dart 4']);
-    search.fails = true;
-    final failed = await ask(
+
+    // Local search failure still yields HTTP 200 with web_search_tool_result_error.
+    searchEngineUp = false;
+    final claudeFail = await ask(
       'claude-opus-5-5(high)',
       first: 'Search for: Dart 4',
       tools: webSearchTools,
       stream: false,
     );
-    expect(failed.status, 200);
-    final failedBlocks = (jsonDecode(failed.text) as Map)['content'] as List;
-    expect((failedBlocks[1] as Map)['type'], 'web_search_tool_result');
-    expect((failedBlocks[1] as Map)['content'], {
-      'type': 'web_search_tool_result_error',
-      'error_code': 'unavailable',
-      'message': 'Web search found nothing: offline',
-    });
-    expect(search.queries, ['Dart 4', 'Dart 4', 'Dart 4']);
+    expect(claudeFail.status, 200);
+    final failBlocks = (jsonDecode(claudeFail.text) as Map)['content'] as List;
+    expect(
+      ((failBlocks[1] as Map)['content'] as Map)['type'],
+      'web_search_tool_result_error',
+    );
+    expect(
+      ((failBlocks[1] as Map)['content'] as Map)['error_code'],
+      'unavailable',
+    );
+
     // Upstream was never called for Claude's web search.
     expect(google.to('/v1internal:streamGenerateContent'), hasLength(1));
   });

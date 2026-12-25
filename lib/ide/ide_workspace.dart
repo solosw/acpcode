@@ -431,6 +431,7 @@ class IdeWorkspace extends ChangeNotifier
     _roots
       ..clear()
       ..addAll(roots);
+    _lifecycle?.setWorkspaceRoots(_roots);
     if (!isMultiRoot) {
       // A folder's project: its repository, and those in its subfolders.
       if (_git != null && hasFolder) {
@@ -844,11 +845,21 @@ class IdeWorkspace extends ChangeNotifier
     _ => null,
   };
 
+  LanguageLifecycle? get _lifecycle => switch (languages) {
+    final LanguageLifecycle lifecycle => lifecycle,
+    _ => null,
+  };
+
   LanguageVirtualDocuments? get _virtuals => switch (languages) {
     final LanguageVirtualDocuments sources => sources,
     _ => null,
   };
   StreamSubscription<String>? _virtualChanges;
+
+  /// Restored tabs whose LSP sync is deferred until they become active or are
+  /// edited, avoiding spawning every language server for background tabs on
+  /// startup.
+  final Set<IdeDocument> _deferredSync = Set.identity();
 
   /// The workbench reports source refresh failures in its current locale.
   void Function(Object error)? onSourceError;
@@ -1156,7 +1167,7 @@ class IdeWorkspace extends ChangeNotifier
           continue;
         }
       }
-      _add(doc, select: false);
+      _add(doc, select: false, deferSync: true);
     }
     if (_disposed || _selection != request) return;
     final shown =
@@ -1166,7 +1177,7 @@ class IdeWorkspace extends ChangeNotifier
   }
 
   /// Adds [doc] as a tab, [select]ed, unless one like it opened meanwhile.
-  void _add(IdeDocument doc, {required bool select}) {
+  void _add(IdeDocument doc, {required bool select, bool deferSync = false}) {
     if (_disposed) {
       _release(doc);
       return;
@@ -1175,10 +1186,23 @@ class IdeWorkspace extends ChangeNotifier
       _release(doc);
     } else {
       _documents.add(doc);
-      _startSync(doc);
+      if (deferSync && !select && doc.isFile && !doc.isLocal) {
+        _deferredSync.add(doc);
+      } else {
+        _startSync(doc);
+      }
     }
-    if (select) _activeKey = doc.key;
+    if (select) {
+      _activeKey = doc.key;
+      _ensureSynced(doc);
+      _lifecycle?.setActiveDocument(activePath);
+    }
     notifyListeners();
+  }
+
+  void _ensureSynced(IdeDocument? doc) {
+    if (doc == null || !_deferredSync.remove(doc)) return;
+    if (_documents.contains(doc)) _startSync(doc);
   }
 
   /// Puts [doc]'s tab at [index] among the others (a tab dragged).
@@ -1662,11 +1686,14 @@ class IdeWorkspace extends ChangeNotifier
   /// Selects the tab of [key] (a file's own tab's is its path; see
   /// [IdeDocument.key]).
   void select(String key) {
-    if (_disposed || !_documents.any((d) => d.key == key)) return;
+    final doc = _documents.where((d) => d.key == key).firstOrNull;
+    if (_disposed || doc == null) return;
     _dropReveal(key);
     _selection++;
+    _ensureSynced(doc);
     if (_activeKey == key) return;
     _activeKey = key;
+    _lifecycle?.setActiveDocument(activePath);
     notifyListeners();
   }
 
@@ -1675,6 +1702,7 @@ class IdeWorkspace extends ChangeNotifier
     if (_disposed) return;
     final doc = _fileDocument(path);
     if (doc == null || doc.readOnly || doc.text == text) return;
+    _ensureSynced(doc);
     doc.text = text;
     notifyListeners();
   }
@@ -1688,6 +1716,7 @@ class IdeWorkspace extends ChangeNotifier
         doc.text == text) {
       return;
     }
+    _ensureSynced(doc);
     doc.text = text;
     notifyListeners();
   }
@@ -1735,6 +1764,7 @@ class IdeWorkspace extends ChangeNotifier
     if (_disposed) return;
     final doc = _fileDocument(path);
     if (doc == null || doc.readOnly) return;
+    _ensureSynced(doc);
     final previous = doc.text;
     doc.model.applyEdits(edits);
     if (doc.text != previous) notifyListeners();
@@ -1744,12 +1774,14 @@ class IdeWorkspace extends ChangeNotifier
   /// tabs that share the same path).
   void applyEditsToDocument(IdeDocument doc, List<EditorDocumentEdit> edits) {
     if (_disposed || !_documents.contains(doc) || doc.readOnly) return;
+    _ensureSynced(doc);
     final previous = doc.text;
     doc.model.applyEdits(edits);
     if (doc.text != previous) notifyListeners();
   }
 
   void _startSync(IdeDocument doc) {
+    _deferredSync.remove(doc);
     final sync = _sync;
     if (doc.virtualDocument != null) {
       _virtuals?.openVirtualDocument(
@@ -2059,6 +2091,7 @@ class IdeWorkspace extends ChangeNotifier
     if (index < 0) return;
     _selection++;
     _documents.removeAt(index);
+    _deferredSync.remove(doc);
     if (doc.isUntitled) viewStates.keep(doc.key, IdeViewState.empty);
     _stopSync(doc);
     _release(doc);
@@ -2066,6 +2099,8 @@ class IdeWorkspace extends ChangeNotifier
       _activeKey = _documents.isEmpty
           ? null
           : _documents[index.clamp(0, _documents.length - 1)].key;
+      _ensureSynced(active);
+      _lifecycle?.setActiveDocument(activePath);
     }
     notifyListeners();
   }
@@ -2073,6 +2108,7 @@ class IdeWorkspace extends ChangeNotifier
   @override
   void dispose() {
     _disposed = true;
+    _deferredSync.clear();
     unawaited(_virtualChanges?.cancel());
     _changesTimer?.cancel();
     _tailTimer?.cancel();

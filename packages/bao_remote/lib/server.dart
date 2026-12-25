@@ -8,6 +8,7 @@ export 'src/acp/agy_release.dart'
 export 'src/claude/claude_settings_file.dart';
 export 'src/mcp/mcp_stdio.dart';
 export 'src/server/bash_exe.dart' show ServerBashExe, verifyAndUnpackBashGz;
+export 'src/server/remote_lsp_registry.dart';
 export 'src/server/remote_server.dart';
 export 'src/server/server_agy.dart'
     show AgyOAuthUrl, ServerAgy, ServerAgyRuntime, parseAgyOAuthUrl;

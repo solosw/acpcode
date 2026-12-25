@@ -20,6 +20,8 @@ export 'src/files/recursive_watch.dart';
 export 'src/git/git_runner.dart';
 export 'src/platform/app_paths.dart';
 export 'src/platform/machine_platform.dart';
+export 'src/platform/process_isolate.dart';
+export 'src/platform/process_tree.dart';
 export 'src/platform/windows_executable.dart' show windowsExecutable;
 export 'src/review/blob_review_store.dart';
 export 'src/search/local_search.dart';

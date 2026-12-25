@@ -1378,6 +1378,9 @@ class AcpKernel
   }
 
   @override
+  bool get interruptStopsBackgroundTasks => false;
+
+  @override
   void stopTask(String taskId) {
     final snapshot = _terminalSnapshots[taskId];
     final host = _terminals;

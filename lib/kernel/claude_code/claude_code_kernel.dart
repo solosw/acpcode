@@ -15,6 +15,12 @@ import '../../models/codex/codex_service.dart';
 import '../../icons/brand_logos.dart' show BrandLogo;
 import '../../models/launch_environment.dart';
 import '../../models/model_brand.dart';
+import '../../models/model_display_name.dart'
+    show
+        ModelDisplayNamesSetting,
+        resolveModelDisplayName,
+        resolveModelOptionLabels,
+        resolveProviderModelLabels;
 import '../../models/model_icons.dart';
 import '../../models/model_provider.dart';
 import '../../models/model_providers.dart';
@@ -30,8 +36,10 @@ import '../../swarm/swarm_model.dart';
 import '../../swarm/swarm_watcher.dart';
 import '../../usage/agy_usage_meter.dart';
 import '../../usage/claude_usage_meter.dart';
+import '../../usage/usage_capture.dart' show UsageHeaders, UsageScope;
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
+import '../../workspace/session_tools.dart' show SessionTools;
 import '../agent_kernel.dart';
 import '../antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import '../commit_attribution.dart';
@@ -167,6 +175,7 @@ class ClaudeCodeKernel
     this._codex,
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
+    this.interruptTimeout = const Duration(seconds: 8),
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
@@ -186,6 +195,9 @@ class ClaudeCodeKernel
     _bindPluginManager();
     KernelPluginManager.currentChanges.addListener(_pluginManagerChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
+    _displayNamesChanges = ModelDisplayNamesSetting.changes;
+    _lastDisplayNames = ModelDisplayNamesSetting.current();
+    _displayNamesChanges?.addListener(_displayNamesChanged);
     _live.add(this);
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
@@ -299,6 +311,8 @@ class ClaudeCodeKernel
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
   final ClaudeUsageSwitch _usageOffBy;
+  Listenable? _displayNamesChanges;
+  Map<String, String> _lastDisplayNames = const {};
 
   /// A build that refused an option BaoCode starts it with, run in a
   /// folder: whether another, newer, may be started instead (see
@@ -313,6 +327,8 @@ class ClaudeCodeKernel
   /// The ChatGPT providers' accounts: the app's when null.
   final CodexService? _codex;
   final ProviderEnvironment _providerEnvironment;
+  final Duration interruptTimeout;
+  Timer? _cancelWatchdog;
 
   static Future<String?> _usageOn() async => null;
 
@@ -358,6 +374,16 @@ class ClaudeCodeKernel
   /// first discovery so [loadEarlier] interleaves earlier pages' board posts
   /// and populates earlier worker cards in place.
   SwarmSnapshot? _restoredSwarm;
+
+  /// Whether at least one live `swarm_update` has already arrived in this
+  /// kernel instance, so the resumed-session fallback only evaluates the first
+  /// live snapshot.
+  bool _liveSwarmSeen = false;
+
+  /// UTC timestamp of the first user turn sent in this kernel instance, used
+  /// to distinguish pre-existing swarm history from a swarm newly started
+  /// after resuming a conversation.
+  DateTime? _firstSentAt;
 
   /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
   /// interleaving swarm board posts into an earlier page.
@@ -413,6 +439,7 @@ class ClaudeCodeKernel
   DateTime? _turnStarted;
   final Map<String, KernelTurn> _sent = {};
   final Set<String> _queued = {};
+  int _rewindingCount = 0;
 
   /// Turns stopped here: the CLI's word that it took one up (sent just
   /// before, it may not have yet) does not start it again.
@@ -746,6 +773,11 @@ class ClaudeCodeKernel
   /// says (`interrupt_send_now_v1`).
   bool _sendsNow = false;
 
+  /// Whether a plain `interrupt` stops only the running turn and leaves
+  /// background tasks running, as its init says
+  /// (`interrupt_spares_background_v1`).
+  bool _interruptSparesBackground = false;
+
   /// When the usage limit the last turn hit resets (see
   /// [ReportsUsageLimit]): the account's own plan's, or every ChatGPT
   /// account of a provider out of quota; another provider's limits are
@@ -841,6 +873,7 @@ class ClaudeCodeKernel
   };
 
   double? _cost;
+  bool _resumedLaunch = false;
 
   /// The conversation's requests to the model, by their message's id, and
   /// how the cache took their input: from the session's file when resumed
@@ -985,6 +1018,35 @@ class ClaudeCodeKernel
         }
       }
       final workspace = _workspace;
+      final parentSessionId = workspace?.parentSessionId?.trim();
+      final effectiveParentSessionId =
+          (parentSessionId != null && parentSessionId.isNotEmpty)
+          ? parentSessionId
+          : null;
+      final workerName = workspace?.workerName?.trim();
+      final effectiveWorkerName = (workerName != null && workerName.isNotEmpty)
+          ? workerName
+          : null;
+      final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
+      _resumedLaunch = isResumed;
+      if (env != null &&
+          (effectiveParentSessionId != null || effectiveWorkerName != null)) {
+        final existingHeaders =
+            env[ClaudeModelVariables.customHeadersVariable]?.trim() ?? '';
+        final headerLines = <String>[
+          if (effectiveParentSessionId != null)
+            '${UsageHeaders.parentSession}: $effectiveParentSessionId',
+          if (effectiveParentSessionId != null || effectiveWorkerName != null)
+            '${UsageHeaders.usageScope}: ${UsageScope(parentSessionId: effectiveParentSessionId, workerId: effectiveParentSessionId != null && _sessionId != null && _sessionId != effectiveParentSessionId ? _sessionId : null, workerName: effectiveWorkerName).toHeaderValue()}',
+        ];
+        final joined = headerLines.join('\n');
+        env = {
+          ...env,
+          ClaudeModelVariables.customHeadersVariable: existingHeaders.isEmpty
+              ? joined
+              : '$existingHeaders\n$joined',
+        };
+      }
       _launchedProvider = target.provider;
       _launchedModel = custom != null ? _model : null;
       _modelRefused = false;
@@ -994,6 +1056,10 @@ class ClaudeCodeKernel
       _appliedSwitches = ExtensionSwitches.current();
       final sdkServers = ClaudeSdkTools.serversFor(_cwd);
       _launchEnv = env;
+      final launchDirs = <String>[
+        ...?workspace?.folders,
+        ...?workspace?.reaches,
+      ];
       final transport = await _start(
         _launched = ClaudeLaunch(
           cwd: _cwd,
@@ -1028,7 +1094,7 @@ class ClaudeCodeKernel
               custom != null &&
               _providers.builtinCoreOnly(custom.$1),
           pluginId: plugin?.record.id,
-          directories: [...?workspace?.folders, ...?workspace?.reaches],
+          directories: launchDirs,
           folderInstructions: workspace?.folders.isNotEmpty ?? false,
           // Long pastes are kept on this machine: only its agent reads them.
           // A remote one's reads the files of this machine's copied there.
@@ -1038,9 +1104,11 @@ class ClaudeCodeKernel
           instructions: workspace?.instructions,
           ownPrompt: workspace?.ownPrompt ?? false,
           approvesAll: workspace?.approvesAll ?? false,
+          noQuestions: workspace?.noQuestions ?? false,
           tools: workspace?.tools,
           userServers: workspace?.userServers ?? false,
           allowed: workspace?.allowedTools ?? const [],
+          disallowedTools: workspace?.disallowedTools ?? const [],
           models: switch (custom) {
             (final provider, _) => _requestedModels(provider),
             null => const [],
@@ -1072,6 +1140,8 @@ class ClaudeCodeKernel
           AgyUsageMeter(
             record: (call, {trace}) => UsageLedger.current.record(call),
             session: () => _sessionId,
+            parentSessionId: effectiveParentSessionId,
+            workerName: effectiveWorkerName,
             provider: record.id,
             providerName: record.manifest.label,
             protocol: record.id == 'antigravity' ? 'agy' : 'claude-stream',
@@ -1082,6 +1152,7 @@ class ClaudeCodeKernel
                 ? 'antigravity'
                 : record.id,
             recordEmptyFailures: record.id == 'antigravity',
+            resumedSession: isResumed,
             effort: effort,
           ),
         // Events-mode plugins (native ACP and custom CLI plugins) also bypass
@@ -1090,6 +1161,8 @@ class ClaudeCodeKernel
         (:final record, modelId: final selectedModel) => AgyUsageMeter(
           record: (call, {trace}) => UsageLedger.current.record(call),
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
@@ -1102,6 +1175,7 @@ class ClaudeCodeKernel
           },
           fallbackModel: record.id,
           recordEmptyFailures: false,
+          resumedSession: isResumed,
           effort: effort,
         ),
         null when custom == null => ClaudeUsageMeter(
@@ -1113,6 +1187,8 @@ class ClaudeCodeKernel
               : UsageLedger.current.begin(key, progress),
           makeup: () => _shownDetail,
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
           providerName: 'Claude Code',
           quota: () => _quota,
         ),
@@ -1120,6 +1196,8 @@ class ClaudeCodeKernel
         _ => ClaudeUsageMeter(
           record: (call, {trace}) {},
           session: () => _sessionId,
+          parentSessionId: effectiveParentSessionId,
+          workerName: effectiveWorkerName,
         ),
       };
       // If a turn already began before launch finished (cold start or switch),
@@ -1133,7 +1211,8 @@ class ClaudeCodeKernel
           // of the CLI's, each a request of its own.
           'promptSuggestions': false,
           if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-          if (_editWatch != null) 'hooks': _editHooks,
+          if (_editWatch != null || SessionTools.orchestratorBridge != null)
+            'hooks': _editHooks,
         }),
       );
       if (_mode != _cliMode) {
@@ -1226,7 +1305,13 @@ class ClaudeCodeKernel
     );
   }
 
+  void _clearCancelWatchdog() {
+    _cancelWatchdog?.cancel();
+    _cancelWatchdog = null;
+  }
+
   void _teardown() {
+    _clearCancelWatchdog();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1242,6 +1327,8 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _sendsNow = false;
+    _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
@@ -1381,6 +1468,8 @@ class ClaudeCodeKernel
     _pluginManager?.quotaChanges.removeListener(_pluginQuotaChanged);
     _pluginManager = null;
     ExtensionSwitches.changes?.removeListener(_applySwitches);
+    _displayNamesChanges?.removeListener(_displayNamesChanged);
+    _displayNamesChanges = null;
     _live.remove(this);
     _cancelSdkCalls();
     _stopFollowing();
@@ -1425,6 +1514,7 @@ class ClaudeCodeKernel
       }
     }
     _sent[turn.id] = turn;
+    _firstSentAt ??= DateTime.now().toUtc();
     if (_turn != null && _running && _providerKey != _launchedProvider) {
       // Another upstream picked while a turn runs (one retrying a provider
       // out of its usage, say): the message is for it, not for the process
@@ -1485,6 +1575,23 @@ class ClaudeCodeKernel
   /// turn: one of them waits there at a time (see [_holds]), the rest here.
   final Map<String, bool> _held = {};
 
+  /// Reference count of queued ids currently being cancelled inside
+  /// [_resendQueued]. Their [ItemRemoved] events are deferred until
+  /// [QueuedReplaced] is emitted so listeners keep visual slots and metadata
+  /// aligned with held items.
+  final Map<String, int> _resending = {};
+
+  /// Ids whose [ItemRemoved] event was deferred while in [_resending].
+  final Set<String> _deferredRemovals = {};
+
+  void _emitRemovedOrDefer(String turnId) {
+    if (_resending.containsKey(turnId)) {
+      _deferredRemovals.add(turnId);
+    } else {
+      emit(ItemRemoved(nextSeq, turnId));
+    }
+  }
+
   /// Whether a message queued now waits in [_held]: while another waits in
   /// the CLI, unless messages join the turn running (then all wait there,
   /// but for one sent now, to be taken up alone).
@@ -1497,6 +1604,7 @@ class ClaudeCodeKernel
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
+    if (_rewindingCount > 0) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
@@ -1635,12 +1743,17 @@ class ClaudeCodeKernel
     };
     _translator.settle();
     // As streamed, where it was: the agent's own requests, timed.
+    // Note: ClaudeCodeTranslator.turnUsage.inputTokens already includes cache
+    // read/write tokens (per existing TurnUsage contract), so preserve
+    // reasoningTokens and model without adding cacheRead/cacheCreation again.
     if (_translator.turnUsage case final streamed?) {
       usage = TurnUsage(
         inputTokens: streamed.inputTokens,
         outputTokens: streamed.outputTokens,
+        reasoningTokens: usage?.reasoningTokens ?? streamed.reasoningTokens,
         tokensPerSecond: streamed.tokensPerSecond,
         costUsd: usage?.costUsd,
+        model: usage?.model ?? streamed.model,
       );
     } else if (usage != null && usage.tokensPerSecond == null) {
       // Counted by the result alone: timed as it streamed all the same.
@@ -1661,13 +1774,19 @@ class ClaudeCodeKernel
         model: usage.model,
       );
     }
-    for (final MapEntry(key: id, value: permission) in _permissions.entries) {
+    for (final MapEntry(key: id, value: permission) in [
+      ..._permissions.entries,
+    ]) {
+      if (_interruptSparesBackground &&
+          permission.request?['agent_id'] != null) {
+        continue;
+      }
+      _permissions.remove(id);
       emit(InteractionResolved(nextSeq, id));
       if (permission.sdk case final sdk? when !sdk.isCompleted) {
         sdk.complete(null);
       }
     }
-    _permissions.clear();
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
     // so key them by the final assistant message's uuid instead — unless they
@@ -1717,8 +1836,72 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
-    _tell('interrupt');
     _endTurn(interrupted: true);
+    _interruptAndRecover();
+  }
+
+  /// Sends `interrupt` with a bounded timeout and tears down the underlying
+  /// process if it fails to acknowledge or remains stuck in `running` state
+  /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
+  /// process.
+  void _interruptAndRecover() {
+    final transport = _transport;
+    final control = _control;
+    if (!_running || transport == null || control == null) return;
+    _clearCancelWatchdog();
+    unawaited(
+      control
+          .request('interrupt', const {}, interruptTimeout)
+          .then(
+            (_) {
+              if (_disposed ||
+                  !identical(_transport, transport) ||
+                  !_cliWorking) {
+                return;
+              }
+              _clearCancelWatchdog();
+              _cancelWatchdog = Timer(interruptTimeout, () {
+                if (_disposed ||
+                    !identical(_transport, transport) ||
+                    !_cliWorking) {
+                  return;
+                }
+                _recoverFromStuckInterrupt(transport);
+              });
+            },
+            onError: (Object _) {
+              if (_disposed || !identical(_transport, transport)) return;
+              _recoverFromStuckInterrupt(transport);
+            },
+          ),
+    );
+  }
+
+  void _recoverFromStuckInterrupt(ClaudeCodeTransport stuck) {
+    if (_disposed || !identical(_transport, stuck)) return;
+    final activeTurn = _turn;
+    final inFlightQueued = [
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id,
+    ];
+    _teardown();
+    _translator.endTasks();
+    _setHealth(KernelHealth.idle);
+    if (inFlightQueued.isNotEmpty) {
+      final restoredHeld = <String, bool>{
+        for (final id in inFlightQueued) id: _inAsk,
+        ..._held,
+      };
+      _held
+        ..clear()
+        ..addAll(restoredHeld);
+    }
+    if (activeTurn != null) {
+      if (_sent[activeTurn] case final turn?) {
+        _write(turn, ask: _inAsk);
+      }
+    }
+    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -1736,7 +1919,7 @@ class ClaudeCodeKernel
     if (!_queued.contains(turnId)) return false;
     if (_held.remove(turnId) != null) {
       _queued.remove(turnId);
-      emit(ItemRemoved(nextSeq, turnId));
+      _emitRemovedOrDefer(turnId);
       return true;
     }
     if (!_running) return false;
@@ -1750,7 +1933,7 @@ class ClaudeCodeKernel
     }
     // The CLI tells of it as cancelled before it answers: then already
     // taken out (see _lifecycle).
-    if (_queued.remove(turnId)) emit(ItemRemoved(nextSeq, turnId));
+    if (_queued.remove(turnId)) _emitRemovedOrDefer(turnId);
     _release();
     return true;
   }
@@ -1860,25 +2043,62 @@ class ClaudeCodeKernel
   /// Those held here first, for none to be given the CLI meanwhile.
   void _resendQueued(List<String> order, {String? now}) {
     unawaited(() async {
-      final taken = {
-        for (final id in [
-          ...order.where(_held.containsKey),
-          ...order.where((id) => !_held.containsKey(id)),
-        ])
-          if (await cancelQueued(id)) id,
-      };
-      for (final id in order.where(taken.contains)) {
-        final turn = _sent[id]!;
-        send(
-          KernelTurn(
-            id: _newSessionId(),
-            text: turn.text,
-            mentions: turn.mentions,
-            images: turn.images,
-            notes: turn.notes,
-            now: id == now,
-          ),
-        );
+      final batch = order.toSet();
+      for (final id in batch) {
+        _resending[id] = (_resending[id] ?? 0) + 1;
+      }
+      try {
+        final taken = {
+          for (final id in [
+            ...order.where(_held.containsKey),
+            ...order.where((id) => !_held.containsKey(id)),
+          ])
+            if (await cancelQueued(id)) id,
+        };
+        final replacements = <String, String>{};
+        final turns = <KernelTurn>[];
+        for (final id in order.where(taken.contains)) {
+          final turn = _sent[id]!;
+          final newId = _newSessionId();
+          replacements[id] = newId;
+          turns.add(
+            KernelTurn(
+              id: newId,
+              text: turn.text,
+              mentions: turn.mentions,
+              images: turn.images,
+              notes: turn.notes,
+              now: id == now,
+            ),
+          );
+        }
+        if (replacements.isNotEmpty) {
+          emit(QueuedReplaced(nextSeq, replacements));
+        }
+        for (final id in batch) {
+          if ((_resending[id] == 1 || replacements.containsKey(id)) &&
+              _deferredRemovals.remove(id)) {
+            emit(ItemRemoved(nextSeq, id));
+          }
+        }
+        for (final turn in turns) {
+          send(turn);
+        }
+        if (turns.isNotEmpty) {
+          emit(QueueReordered(nextSeq, [..._queued]));
+        }
+      } finally {
+        for (final id in batch) {
+          final next = (_resending[id] ?? 1) - 1;
+          if (next <= 0) {
+            _resending.remove(id);
+            if (_deferredRemovals.remove(id)) {
+              emit(ItemRemoved(nextSeq, id));
+            }
+          } else {
+            _resending[id] = next;
+          }
+        }
       }
     }());
   }
@@ -1893,6 +2113,8 @@ class ClaudeCodeKernel
     String? lastSeen,
   }) {
     final rewound = Completer<bool>();
+    final queuedAtRequest = [..._queued];
+    _rewindingCount++;
     _writes = _writes
         .then(
           (_) => _request('rewind_conversation', {
@@ -1911,6 +2133,14 @@ class ClaudeCodeKernel
               'rewind_conversation',
               '${response['error'] ?? response['reason'] ?? 'turned down'}',
             );
+          }
+          final qIdx = queuedAtRequest.indexOf(itemId);
+          final dropped = qIdx >= 0
+              ? queuedAtRequest.sublist(qIdx)
+              : queuedAtRequest;
+          for (final id in dropped) {
+            _queued.remove(id);
+            _held.remove(id);
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
@@ -1936,6 +2166,10 @@ class ClaudeCodeKernel
             ),
           );
           rewound.complete(false);
+        })
+        .whenComplete(() {
+          if (_rewindingCount > 0) _rewindingCount--;
+          if (!_disposed) _release();
         });
     return rewound.future;
   }
@@ -2032,6 +2266,9 @@ class ClaudeCodeKernel
   @override
   void moveToBackground(String toolUseId) =>
       _tell('background_tasks', {'tool_use_id': toolUseId});
+
+  @override
+  bool get interruptStopsBackgroundTasks => !_interruptSparesBackground;
 
   // --- MCP servers ------------------------------------------------------------------
 
@@ -2242,6 +2479,19 @@ class ClaudeCodeKernel
     final tool = request['tool_name'] as String? ?? 'Tool';
     final input = (request['input'] as Map?)?.cast<String, Object?>() ?? {};
     final suggestions = request['permission_suggestions'] as List? ?? const [];
+    // Tools explicitly disallowed for this workspace (e.g. AskUserQuestion /
+    // EnterPlanMode / ExitPlanMode in unattended Design Studio or orchestrator
+    // workers) are denied immediately with actionable guidance.
+    if (_workspace?.disallowedTools.contains(tool) ?? false) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message':
+            tool == 'AskUserQuestion' || (_workspace?.noQuestions ?? false)
+            ? _noQuestions
+            : _toolDisabled,
+      });
+      return;
+    }
     // The plan is put to the user without waiting on them: its card
     // awaits, the turn ends, and their next message starts it (see
     // startBuilding) or says what should change. The CLI stays in Plan.
@@ -2249,6 +2499,13 @@ class ClaudeCodeKernel
       _control!.respond(requestId, {
         'behavior': 'deny',
         'message': ClaudeTranslator.planPresented,
+      });
+      return;
+    }
+    if (tool == 'AskUserQuestion' && (_workspace?.noQuestions ?? false)) {
+      _control!.respond(requestId, {
+        'behavior': 'deny',
+        'message': _noQuestions,
       });
       return;
     }
@@ -2499,9 +2756,12 @@ class ClaudeCodeKernel
         _reportedModel = message['model'] as String?;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;
-        _sendsNow = (message['capabilities'] as List? ?? const []).contains(
-          'interrupt_send_now_v1',
-        );
+        if (message['capabilities'] case final List<Object?> capabilities) {
+          _sendsNow = capabilities.contains('interrupt_send_now_v1');
+          _interruptSparesBackground = capabilities.contains(
+            'interrupt_spares_background_v1',
+          );
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -2555,6 +2815,7 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) _syncGoal();
         if (!_cliWorking && _releaseWanted) release();
@@ -2586,6 +2847,20 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (!_liveSwarmSeen &&
+              _context.resume != null &&
+              _restoredSwarm == null) {
+            if (_firstSentAt case final firstSentAt?) {
+              final cutoff = firstSentAt.subtract(const Duration(seconds: 5));
+              if (_translator.recordSwarmHistoryBefore(snapshot, cutoff)) {
+                _restoredSwarm = snapshot;
+              }
+            } else {
+              _restoredSwarm = snapshot;
+              _translator.recordSwarmHistory(snapshot);
+            }
+          }
+          _liveSwarmSeen = true;
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }
@@ -2737,13 +3012,33 @@ class ClaudeCodeKernel
     final input = (request['input'] as Map?)?.cast<String, Object?>();
     final tool = (input?['tool_input'] as Map?)?.cast<String, Object?>();
     final path = tool?['file_path'] ?? tool?['notebook_path'];
+    final callbackId = request['callback_id'];
+    if (callbackId == _beforeEdit &&
+        path is String &&
+        path.isNotEmpty &&
+        !ClaudeTranslator.isPlanPath(path)) {
+      final conflict = SessionTools.orchestratorBridge?.validateFileEdit(
+        workerSessionId: _sessionId ?? '',
+        filePath: path,
+      );
+      if (conflict != null && conflict.trim().isNotEmpty) {
+        _control?.respond(id, {
+          'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'deny',
+            'permissionDecisionReason': conflict.trim(),
+          },
+        });
+        return;
+      }
+    }
     final watch = _editWatch;
-    // A plan is not a change to review.
+    // A plan file is not a change to review.
     if (watch != null &&
         path is String &&
         path.isNotEmpty &&
         !ClaudeTranslator.isPlanPath(path)) {
-      final told = switch (request['callback_id']) {
+      final told = switch (callbackId) {
         _beforeEdit => watch.beforeEdit(path),
         _afterEdit => watch.afterEdit(path),
         _ => null,
@@ -2814,6 +3109,10 @@ class ClaudeCodeKernel
   /// link to visit as leave to open it. Asked in any mode, as a question
   /// of the agent's is: it is not an action the approvals cover.
   void _elicitation(String requestId, Map<String, Object?> request) {
+    if (_workspace?.noQuestions ?? false) {
+      _control!.respond(requestId, {'action': 'decline'});
+      return;
+    }
     final server =
         request['display_name'] as String? ??
         request['mcp_server_name'] as String? ??
@@ -2853,6 +3152,7 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
+        _clearCancelWatchdog();
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -2868,19 +3168,25 @@ class ClaudeCodeKernel
         }
         _release();
       case 'cancelled':
-        if (_queued.remove(id)) emit(ItemRemoved(nextSeq, id));
+        if (_queued.remove(id)) _emitRemovedOrDefer(id);
         _release();
     }
   }
 
   void _result(Map<String, Object?> message) {
+    _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
-    // when it fell, the CLI having started over).
+    // when it fell, the CLI having started over). On the first result of a
+    // resumed session without an explicit turn_cost_usd, treat total_cost_usd
+    // as the historical baseline so prior turns are not attributed to this one.
     double? turnCost;
     if (message['total_cost_usd'] case final num cost) {
+      final hadBaseline = _cost != null;
       final before = _cost ?? 0;
       _cost = cost.toDouble();
-      turnCost = _cost! >= before ? _cost! - before : _cost;
+      if (hadBaseline || !_resumedLaunch) {
+        turnCost = _cost! >= before ? _cost! - before : _cost;
+      }
       _reportStats();
     }
     if (_onPlugin) {
@@ -3963,7 +4269,8 @@ class ClaudeCodeKernel
         ..keptTurns = kept
         ..prepareReplayKernels(page.entries);
       var counted = false;
-      var whole = page.earlier == null;
+      final indexedResults = page.toolResultTokens;
+      var whole = page.earlier == null || indexedResults != null;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
       _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
@@ -3979,7 +4286,9 @@ class ClaudeCodeKernel
           } else if (line['type'] == 'user') {
             _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
           }
-          _results.add(line);
+          if (indexedResults == null) {
+            _results.add(line);
+          }
           // What the model told before it is no longer what it holds.
           if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
             _toldContext = null;
@@ -3987,6 +4296,9 @@ class ClaudeCodeKernel
           }
         },
       );
+      if (indexedResults != null) {
+        _results.seed(indexedResults);
+      }
       if (restoredSwarm != null) {
         emit(SwarmReported(nextSeq, restoredSwarm));
       }
@@ -4205,6 +4517,12 @@ class ClaudeCodeKernel
   // --- Options ------------------------------------------------------------------------
 
   void _applyInitialize(Map<String, Object?> response) {
+    if (response['capabilities'] case final List<Object?> capabilities) {
+      _sendsNow = capabilities.contains('interrupt_send_now_v1');
+      _interruptSparesBackground = capabilities.contains(
+        'interrupt_spares_background_v1',
+      );
+    }
     // Claude Code's own models are those it lists set up as the user has
     // it: one on a provider lists what the provider's names stand in for.
     final own = _launchedProvider.isEmpty;
@@ -4923,6 +5241,22 @@ class ClaudeCodeKernel
       return _modelOptionsCache;
     }
     final providers = _providers.enabled;
+    final displayNames = ModelDisplayNamesSetting.current();
+    final builtinLabels = builtinOffered && _models.isNotEmpty
+        ? resolveModelOptionLabels([
+            for (final MapEntry(key: id, value: variants) in _models.entries)
+              (
+                id: id,
+                rawId: id,
+                // "Default (recommended)": the recommending goes without
+                // saying.
+                label: variants.first.label.replaceFirst(
+                  _recommendedSuffix,
+                  '',
+                ),
+              ),
+          ], overrides: displayNames)
+        : const <String, String>{};
     final fresh = [
       // Shown unless turned off in Settings → Models; never on BaoCode's
       // own core, which runs on the upstreams alone.
@@ -4942,32 +5276,38 @@ class ClaudeCodeKernel
           for (final MapEntry(key: id, value: variants) in _models.entries)
             KernelOption(
               id,
-              // "Default (recommended)": the recommending goes without
-              // saying.
-              variants.first.label.replaceFirst(_recommendedSuffix, ''),
+              builtinLabels[id] ??
+                  variants.first.label.replaceFirst(_recommendedSuffix, ''),
               Icons.bolt_rounded,
               variants.first.description,
               group: _builtinGroup,
               iconBuilder: _modelIcon(builtinProviderId, id),
             ),
       for (final provider in providers)
-        for (final info in provider.enabledModels)
-          KernelOption(
-            modelRef(provider.id, info.id),
-            provider.labelOf(info),
-            Icons.hub_outlined,
-            [
-              info.id,
-              if (info.contextWindow case final tokens?) formatTokens(tokens),
-            ].join(' · '),
-            group: KernelOptionGroup(
-              provider.id,
-              provider.name,
-              warning: _providers.error(provider.id),
-              iconBuilder: _providerIcon(provider.id),
-            ),
-            iconBuilder: _modelIcon(provider.id, info.id),
-          ),
+        for (final MapEntry(key: ref, value: label)
+            in resolveProviderModelLabels(
+              provider,
+              overrides: displayNames,
+            ).entries)
+          for (final info in provider.enabledModels)
+            if (modelRef(provider.id, info.id) == ref)
+              KernelOption(
+                ref,
+                label,
+                Icons.hub_outlined,
+                [
+                  info.id,
+                  if (info.contextWindow case final tokens?)
+                    formatTokens(tokens),
+                ].join(' · '),
+                group: KernelOptionGroup(
+                  provider.id,
+                  provider.name,
+                  warning: _providers.error(provider.id),
+                  iconBuilder: _providerIcon(provider.id),
+                ),
+                iconBuilder: _modelIcon(provider.id, info.id),
+              ),
       ..._pluginModelOptions(),
     ];
     _modelOptionsDirty = false;
@@ -5114,6 +5454,11 @@ class ClaudeCodeKernel
           ),
         );
       } else {
+        final displayNames = ModelDisplayNamesSetting.current();
+        final pluginLabels = resolveModelOptionLabels([
+          for (final m in cached)
+            (id: pluginModelRef(plugin.id, m.id), rawId: m.id, label: m.label),
+        ], overrides: displayNames);
         for (final m in cached) {
           final ref = pluginModelRef(plugin.id, m.id);
           if (selectedRef?.pluginId == plugin.id &&
@@ -5123,7 +5468,12 @@ class ClaudeCodeKernel
           options.add(
             KernelOption(
               ref,
-              m.label,
+              pluginLabels[ref] ??
+                  resolveModelDisplayName(
+                    ref,
+                    m.label,
+                    overrides: displayNames,
+                  ),
               m.icon,
               m.description,
               caution: m.caution,
@@ -5136,12 +5486,16 @@ class ClaudeCodeKernel
       if (selectedRef != null &&
           selectedRef.pluginId == plugin.id &&
           !sawSelected) {
+        final ref = pluginModelRef(plugin.id, selectedRef.modelId);
         options.add(
           KernelOption(
-            pluginModelRef(plugin.id, selectedRef.modelId),
-            selectedRef.modelId == pluginDefaultModelId
-                ? 'Default'
-                : selectedRef.modelId,
+            ref,
+            resolveModelDisplayName(
+              ref,
+              selectedRef.modelId == pluginDefaultModelId
+                  ? 'Default'
+                  : selectedRef.modelId,
+            ),
             Icons.hub_outlined,
             '',
             iconBuilder: iconBuilder,
@@ -5356,6 +5710,19 @@ class ClaudeCodeKernel
       'messages. Ask them in your reply instead, briefly, and wait for '
       'their answer.';
 
+  /// The answer to a question when asking the user is strictly forbidden
+  /// (e.g. Orchestrator Design Studio or unattended background workers).
+  static const _noQuestions =
+      'Questions are disabled in this unattended session: do NOT call '
+      'AskUserQuestion and do NOT ask the user clarifying questions in your '
+      'reply. Proceed immediately with sensible defaults based on the '
+      'available context and tools.';
+
+  /// The answer when a disallowed tool is somehow requested by an external CLI.
+  static const _toolDisabled =
+      'This tool is disabled in this session. Proceed directly without '
+      'calling it.';
+
   /// The answer to what would be asked in Don't ask.
   static const _notAsked =
       'The user is not asked in this mode, and this is not pre-approved.';
@@ -5370,12 +5737,9 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission]. Local plugins keep that
-  /// mapping for the same reason, while remote-workspace plugins receive the
-  /// real `bypassPermissions` mode so their remote MCP server tracks it.
-  String get _cliApproval =>
-      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-          _approval == 'bypassPermissions'
+  /// about otherwise is approved in [_permission]. Plugins do not share
+  /// that CLI restriction and receive the real `bypassPermissions` mode.
+  String get _cliApproval => !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 
@@ -5672,6 +6036,14 @@ class ClaudeCodeKernel
       }
     },
   );
+
+  void _displayNamesChanged() {
+    if (_disposed) return;
+    final next = ModelDisplayNamesSetting.current();
+    if (mapEquals(next, _lastDisplayNames)) return;
+    _lastDisplayNames = next;
+    emitInfoChanged();
+  }
 
   @override
   void emitInfoChanged() {
