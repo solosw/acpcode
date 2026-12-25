@@ -29,6 +29,29 @@
   <h1>更新日志</h1>
   <p class="subtitle">BaoCode 每个版本的变化。</p>
 
+  <section class="release" id="v2.2.0">
+    <h2 class="plain"><a href="#v2.2.0">2.2.0</a></h2>
+    <p>新功能</p>
+    <ul>
+    <li>使用 Generic ACP 时，每个会话都能单独选择 Agent、模型和工作模式。切换模型后，推理强度菜单会随之更新。</li>
+    <li>可以直接回答 Agent 的提问、选择斜杠命令选项，也能单独查看子 Agent 的消息、工具调用和后台终端任务。</li>
+    <li>在 SSH 项目中，可在目标主机上运行已配置的 ACP Agent。支持加载历史的 Agent 可以继续原会话。</li>
+    <li>可为 ACP Agent 指定技能和规则目录，并在 Agent 支持时追加或替换系统提示词。</li>
+    <li>消息排队后可以暂缓发送。连续按两次 Esc 可停止当前回复。</li>
+    <li>支持将文件夹拖到侧边栏创建项目，也能拖出标签页分屏查看会话。</li>
+    </ul>
+    <p>改进</p>
+    <ul>
+    <li>多 Agent 协作停滞时可一键恢复。编排时会按主机列出各个 Agent 的模型和推理等级。</li>
+    <li>支持单独停止后台终端任务，其他任务可以继续运行。</li>
+    </ul>
+    <p>修复</p>
+    <ul>
+    <li>修复同名模型可能选错 Agent、只有推理等级时菜单不显示，以及子 Agent 回复混入主对话的问题。</li>
+    <li>已保存的 ACP 会话加载失败时会显示错误，原有记录会保留。编排切换模型失败时，原工作会话继续运行。</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.1.5">
     <h2 class="plain"><a href="#v2.1.5">2.1.5</a></h2>
     <ul>
