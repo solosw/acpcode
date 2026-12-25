@@ -71,6 +71,9 @@
       "zh": "运行已在 BaoCode 中配置的 ACP Agent",
       "vi": "Chạy tác nhân ACP đã cấu hình trong BaoCode"
     },
+    "icon": {
+      "svg": "./icon.svg"
+    },
     "source": "bundled:generic-acp",
     "bundled": true,
     "supportsRemote": true,
@@ -78,11 +81,15 @@
     "capabilities": [
       "model",
       "mode",
+      "effort",
       "permission",
       "commands",
       "context",
       "usage",
       "watchEdits",
+      "backgroundTasks",
+      "subagents",
+      "loadHistory",
       "images",
       "catalog",
       "mcp",

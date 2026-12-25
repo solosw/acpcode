@@ -5,6 +5,8 @@ import 'dart:typed_data';
 
 import 'package:bao_agent/bao_agent.dart' show AgentPaths, SessionStore;
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_screen.dart' show ChatScreen;
+import 'package:baocode/chat/chat_session.dart' show ChatSession;
 import 'package:baocode/chat/widgets/kernel_switch_block.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -19,7 +21,8 @@ import 'package:baocode/kernel/plugins/plugin_claude_transport.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart' show ModelProviders;
 import 'package:baocode/remote/remote_plugin_setup_card.dart';
-import 'package:flutter/material.dart' show Icons;
+import 'package:baocode/theme/app_theme.dart' show buildAppTheme;
+import 'package:flutter/material.dart' show Icons, MaterialApp, SizedBox;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -439,6 +442,153 @@ void main() {
   });
 
   group('PluginClaudeTransport', () {
+    testWidgets('Generic ACP session modes are bidirectional and independent of approvals', (tester) async {
+      const pluginId = KernelPluginManager.genericAcpId;
+      final previous = KernelPluginManager.current;
+      final manager = _FakePluginManager(installed: [_record(pluginId)]);
+      KernelPluginManager.current = manager;
+      addTearDown(() {
+        KernelPluginManager.current = previous;
+        manager.dispose();
+      });
+      final temp = Directory.systemTemp.createTempSync('plg-acp-mode-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late _FakePluginKernel plugin;
+      late ClaudeCodeKernel kernel;
+      final descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.hub_outlined,
+        description: '',
+        create: (context) => kernel = ClaudeCodeKernel(
+          KernelRegistry.claudeCode,
+          context,
+          providers: ModelProviders.memory(),
+          start: (launch) => PluginClaudeTransport.start(
+            launch,
+            pluginId: pluginId,
+            label: 'Generic ACP',
+            store: SessionStore(sessionId: 'acp-mode', cwd: temp.path),
+            createKernel: (context) => plugin = _FakePluginKernel(
+              context,
+              modes: const [
+                KernelOption('plan', 'Outline', Icons.tune, 'Read only'),
+                KernelOption('custom', 'Implement', Icons.tune, 'Run tools'),
+              ],
+            ),
+          ),
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        kernelContext: KernelContext(
+          cwd: temp.path,
+          settings: {
+            'model': pluginModelRef(pluginId, genericAcpAgentModelId('local')),
+            'mode': 'custom',
+          },
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: buildAppTheme(),
+          home: ChatScreen(session: session),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(session.modes!.options.map((o) => o.label), ['Outline', 'Implement']);
+      expect(session.modes!.selected.id, 'custom');
+      await tester.tap(find.text('Implement'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Outline'));
+      await tester.pumpAndSettle();
+      expect(plugin.selectedModes, ['plan']);
+      expect(session.modes!.selected.label, 'Outline');
+      kernel.permission.select('acceptEdits');
+      await tester.pumpAndSettle();
+      expect(plugin.selectedModes, ['plan']);
+      expect(session.modes!.selected.id, 'plan');
+      plugin._mode.reported = 'custom';
+      plugin.push(KernelInfoChanged(plugin.nextSeq));
+      await tester.pumpAndSettle();
+      expect(find.text('Implement'), findsOneWidget);
+      expect(session.modes!.selected.id, 'custom');
+      expect(session.permissions!.selected.id, 'acceptEdits');
+      plugin._mode.options = const [];
+      plugin.push(KernelInfoChanged(plugin.nextSeq));
+      await tester.pumpAndSettle();
+      expect(session.modes, isNull);
+      expect(find.text('Implement'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
+    test('Generic ACP follows live model and effort snapshots', () async {
+      const pluginId = KernelPluginManager.genericAcpId;
+      const agentId = 'single';
+      final manager = _FakePluginManager(installed: [_record(pluginId)]);
+      final previous = KernelPluginManager.current;
+      KernelPluginManager.current = manager;
+      addTearDown(() {
+        KernelPluginManager.current = previous;
+        manager.dispose();
+      });
+      final temp = Directory.systemTemp.createTempSync('plg-acp-effort-');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      late _FakePluginKernel plugin;
+      final levels = [const KernelOption('low', 'Low', Icons.speed, '')];
+      final initial = pluginModelRef(pluginId, genericAcpAgentModelId(agentId));
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: temp.path, settings: {'model': initial}),
+        providers: ModelProviders.memory(),
+        start: (launch) => PluginClaudeTransport.start(
+          launch,
+          pluginId: pluginId,
+          label: 'Generic ACP',
+          store: SessionStore(sessionId: 'acp-live', cwd: temp.path),
+          createKernel: (context) => plugin = _FakePluginKernel(
+            context,
+            models: const [
+              KernelOption('a', 'A', Icons.hub, ''),
+              KernelOption('b', 'B', Icons.hub, ''),
+            ],
+            efforts: levels,
+          ),
+        ),
+      );
+      addTearDown(kernel.dispose);
+      kernel.prepare();
+      await pumpEventQueue();
+      plugin._effort._selected = 'low';
+      plugin.push(KernelInfoChanged(plugin.nextSeq));
+      await pumpEventQueue();
+      final first = pluginModelRef(pluginId, genericAcpModelId(agentId, 'a'));
+      final next = pluginModelRef(pluginId, genericAcpModelId(agentId, 'b'));
+      expect(kernel.model.selected, first);
+      expect(kernel.effort.selected, 'low');
+      expect(kernel.effort.optionsFor(next), isEmpty);
+      levels[0] = const KernelOption('deep', 'Deep', Icons.speed, '');
+      plugin._model.reported = 'b';
+      plugin._effort._selected = 'deep';
+      plugin.push(KernelInfoChanged(plugin.nextSeq));
+      await pumpEventQueue();
+      expect(kernel.model.selected, next);
+      expect(kernel.effort.selected, 'deep');
+      expect(kernel.effort.optionsFor(first), isEmpty);
+      kernel.effort.select(next, 'low');
+      expect(kernel.effort.selected, 'deep');
+      levels.clear();
+      plugin._model.reported = null;
+      plugin.setModels(const []);
+      await pumpEventQueue();
+      expect(kernel.model.selected, initial);
+      expect(kernel.effort.optionsFor(initial), isEmpty);
+      expect(kernel.effort.selected, isNull);
+    });
+
     test(
       'Generic ACP forwards raw model IDs within the selected Agent',
       () async {
@@ -449,6 +599,8 @@ void main() {
         final temp = Directory.systemTemp.createTempSync('plg-acp-model-');
         addTearDown(() => temp.deleteSync(recursive: true));
         final created = <_FakePluginKernel>[];
+        final efforts = [const KernelOption('high', 'High', Icons.speed, '')];
+        final snapshots = <Map<String, List<KernelOption>>>[];
         final transport = await PluginClaudeTransport.start(
           ClaudeLaunch(
             cwd: temp.path,
@@ -458,8 +610,11 @@ void main() {
           pluginId: pluginId,
           label: 'Generic ACP',
           store: SessionStore(sessionId: 'acp-model', cwd: temp.path),
+          onModelsChanged: (models, options, {contexts = const {}, fast = const {}}) {
+            snapshots.add(options);
+          },
           createKernel: (context) {
-            final kernel = _FakePluginKernel(context);
+            final kernel = _FakePluginKernel(context, efforts: efforts);
             created.add(kernel);
             return kernel;
           },
@@ -474,6 +629,15 @@ void main() {
         await control.request('initialize', {});
         expect(created.single.context.settings['acpAgentId'], agentId);
         expect(created.single.context.settings['model'], firstModel);
+        await control.request('apply_flag_settings', {
+          'settings': {'effortLevel': 'high'},
+        });
+        expect(created.single.selectedEfforts, [(firstModel, 'high')]);
+        expect(snapshots.last, isNotEmpty);
+        efforts.clear();
+        created.single.setModels(const []);
+        await pumpEventQueue();
+        expect(snapshots.last, isEmpty);
 
         await control.request('set_model', {
           'model': genericAcpModelId(agentId, nextModel),

@@ -56,7 +56,8 @@ class SessionIndex {
        toolUses = toolUses ?? <IndexedToolUse>[],
        toolResults = toolResults ?? <IndexedToolResult>[];
 
-  static const int formatVersion = 3;
+  // Older indexes kept only the last Generic ACP Agent in each conversation.
+  static const int formatVersion = 4;
   static const int _markLength = 32;
   static const int _chunkBytes = 4 << 20;
 
@@ -98,7 +99,7 @@ class SessionIndex {
   bool textsLoaded;
 
   /// Latest active plugin session sync marker row (`antigravity-session` /
-  /// `kernel-session`), keyed by canonical plugin/kernel id.
+  /// `kernel-session`), scoped to the plugin and configured ACP Agent.
   final Map<String, int> syncMarkers;
 
   /// Non-sidechain assistant tool invocations along the file, for computing
@@ -323,6 +324,13 @@ class SessionIndex {
     }
   }
 
+  static String syncMarkerKey(String kernelId, Object? agentId) {
+    if (kernelId == 'generic-acp' && agentId is String && agentId.isNotEmpty) {
+      return 'generic-acp\x00$agentId';
+    }
+    return kernelId == 'antigravity-acp' ? 'antigravity' : kernelId;
+  }
+
   static void _trackSyncMarker(
     SessionIndex index,
     Map<String, Object?> entry,
@@ -334,7 +342,7 @@ class SessionIndex {
         index.syncMarkers['antigravity'] = row;
       case {'type': 'kernel-session', 'kernelId': final String kernelId}
           when kernelId.isNotEmpty:
-        final key = kernelId == 'antigravity-acp' ? 'antigravity' : kernelId;
+        final key = syncMarkerKey(kernelId, entry['agentId']);
         final remoteId = entry['remoteSessionId'];
         if (remoteId is String && remoteId.isNotEmpty) {
           index.syncMarkers[key] = row;

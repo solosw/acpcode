@@ -1054,7 +1054,10 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
       final discovered = runtime.host.discoverModels();
       if (discovered.isNotEmpty) return discovered;
     }
-    return OrchestratorAgentCatalog.discover(workspace: workspace);
+    return OrchestratorAgentCatalog.discover(
+      workspace: workspace,
+      cwd: callerCwd,
+    );
   }
 
   @override

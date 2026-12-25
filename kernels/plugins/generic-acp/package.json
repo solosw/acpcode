@@ -6,7 +6,7 @@
   "license": "GPL-3.0-only",
   "main": "./src/index.ts",
   "exports": { ".": "./src/index.ts" },
-  "files": ["src", "README.md"],
+  "files": ["src", "icon.svg", "README.md"],
   "peerDependencies": {
     "@baocode/kernel-sdk": "^0.1.0",
     "@baocode/kernel-acp": "^0.1.0"
@@ -21,11 +21,12 @@
       "zh": "运行已在 BaoCode 中配置的 ACP Agent",
       "vi": "Chạy tác nhân ACP đã cấu hình trong BaoCode"
     },
+    "icon": { "svg": "./icon.svg" },
     "entry": "./src/index.ts",
     "protocol": "acp",
     "protocolMode": "events",
     "supportsRemote": true,
-    "capabilities": ["model", "mode", "permission", "commands", "context", "usage", "watchEdits", "images", "catalog", "mcp", "remote"],
+    "capabilities": ["model", "mode", "effort", "permission", "commands", "context", "usage", "watchEdits", "backgroundTasks", "subagents", "loadHistory", "images", "catalog", "mcp", "remote"],
     "platforms": ["macos", "windows", "linux"],
     "configSchema": {
       "agentId": {

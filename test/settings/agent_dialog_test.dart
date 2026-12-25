@@ -202,7 +202,7 @@ void main() {
       _input('agent-environment'),
       'KEY=hello world\nTOKEN=a=b',
     );
-    expect(_input('agent-skills'), findsNothing);
+    await tester.enterText(_input('agent-skills'), '/dev/skills');
     final button = find.byKey(const ValueKey('agent-rules-browse'));
     for (var i = 0; i < choices.length; i++) {
       await tester.ensureVisible(button);
@@ -216,7 +216,7 @@ void main() {
     final agent = config.forHost('dev');
     expect(agent.arguments, ['--profile', 'profile with spaces']);
     expect(agent.environment, {'KEY': 'hello world', 'TOKEN': 'a=b'});
-    expect(agent.skillsDirectory, isEmpty);
+    expect(agent.skillsDirectory, '/dev/skills');
     expect(agent.rulesDirectory, choices.first);
     expect(config.hostScoped, isTrue);
     expect(agent.command, 'example');

@@ -1,7 +1,9 @@
 # Generic ACP
 
-Add ACP Agents in Settings → Agents. Generic ACP automatically uses the only Agent configured for local launch. With several Agents, choose a default in the plugin settings. Each live conversation keeps its Agent when restarted. To run different Agents at the same time, choose their individual ACP entries when starting conversations.
+Add an ACP Agent in Settings → Agents. Select its name and model from the conversation’s model menu. When several Agents are available, you can also set a default in the plugin settings. Each conversation keeps its own selection.
 
-Generic ACP starts the Agent on the same host as the plugin runner. BaoCode’s desktop SSH workspace flow runs plugins locally and exposes remote workspace tools through MCP. The ACP Agents listed directly in Settings → Agents can use BaoCode’s native SSH transport.
+The Agent supplies the available modes, models, reasoning levels and slash commands. Its settings can also specify skills and rules directories. Custom system prompt replacement requires support from the Agent.
 
-Existing plugin configurations with an explicit command continue to work until an Agent is selected.
+For SSH workspaces, configure the Agent on the target host. Generic ACP runs the Agent, file operations and terminal commands on that host. Legacy desktop commands and environment variables stay on the desktop. Registry packages resolve on the target host.
+
+BaoCode keeps the conversation transcript. Agents that advertise session loading can reopen their original session. If loading a saved session fails, BaoCode reports the error so that a blank session cannot silently replace it.

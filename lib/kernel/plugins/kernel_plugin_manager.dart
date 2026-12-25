@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 
 import '../../models/secret_store.dart';
 import '../../settings/user_settings.dart';
+import '../acp/acp_agent.dart';
 import '../acp_agents.dart';
 import '../kernel_types.dart';
 import 'bun_runtime.dart';
@@ -190,21 +191,54 @@ abstract class KernelPluginManager extends ChangeNotifier {
 
   AcpAgents? get acpAgents => null;
 
-  String? get genericAcpAgentId {
+  // A remote runner receives only the selected host's settings. Older
+  // unscoped commands and their environment belong to the desktop. Registry
+  // packages resolve independently on each host without desktop overrides.
+  AcpAgentConfig genericAcpConfigForHost(AcpAgentConfig agent, String? host) {
+    if (host == null ||
+        host.isEmpty ||
+        agent.hostConfigurations.containsKey(host)) {
+      return agent.forHost(host);
+    }
+    if (agent.registry case final entry?) {
+      return AcpAgentConfig(
+        id: agent.id,
+        label: agent.label,
+        command: '',
+        registry: entry,
+      );
+    }
+    throw StateError('ACP agent "${agent.label}" is not configured on $host.');
+  }
+
+  List<AcpAgentConfig> genericAcpAgentsForHost(String? host) {
+    final agents = acpAgents?.agents ?? const <AcpAgentConfig>[];
+    return agents.where((agent) {
+      try {
+        final config = genericAcpConfigForHost(agent, host);
+        return config.command.trim().isNotEmpty || config.registry != null;
+      } on StateError {
+        // A host-scoped Agent can be absent on this machine.
+        return false;
+      }
+    }).toList();
+  }
+
+  String? get genericAcpAgentId => genericAcpAgentIdForHost(null);
+
+  String? genericAcpAgentIdForHost(String? host) {
     final config = configOf(genericAcpId);
     if (config['agentId'] case final String id when id.trim().isNotEmpty) {
-      return id.trim();
+      if (host == null ||
+          genericAcpAgentsForHost(host).any((agent) => agent.id == id.trim())) {
+        return id.trim();
+      }
     }
     if (config['command'] case final String command
-        when command.trim().isNotEmpty) {
+        when host == null && command.trim().isNotEmpty) {
       return null;
     }
-    return acpAgents?.agents
-        .where(
-          (agent) => agent.command.trim().isNotEmpty || agent.registry != null,
-        )
-        .singleOrNull
-        ?.id;
+    return genericAcpAgentsForHost(host).singleOrNull?.id;
   }
 
   static const configKeyPrefix = 'kernels.config.';
@@ -264,7 +298,14 @@ abstract class KernelPluginManager extends ChangeNotifier {
       const [];
 
   /// Model choices reported by a configured Generic ACP Agent.
-  List<KernelOption> cachedAcpModelsOf(String agentId) => const [];
+  List<KernelOption> cachedAcpModelsOf(String agentId, {String? host}) =>
+      const [];
+
+  /// Reasoning choices keyed by the Agent's raw model id or '*' if shared.
+  Map<String, List<KernelOption>> cachedAcpEffortsOf(
+    String agentId, {
+    String? host,
+  }) => const {};
 
   /// Cached effort options reported by [pluginId] (optionally scoped to remote
   /// [host]), keyed by model id or `'*'` for the default list shared across

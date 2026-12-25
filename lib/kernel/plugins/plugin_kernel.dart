@@ -64,6 +64,7 @@ class PluginKernel
   final Map<String, ({String id, String? model})> _pendingSelects = {};
   final Set<String> _sentTurnIds = {};
   final Set<String> _activeTurnIds = {};
+  int _acpCancelGeneration = 0;
   final Completer<void> _stopped = Completer<void>();
 
   /// Shared BaoCode `SessionStore` session id sent in `session/create` (v2).
@@ -205,7 +206,10 @@ class PluginKernel
   }
 
   Future<void> _sendAsync(KernelTurn turn) async {
-    if (!await _ensureCreated() || _disposed) {
+    final generation = _acpCancelGeneration;
+    if (!await _ensureCreated() ||
+        _disposed ||
+        generation != _acpCancelGeneration) {
       if (_activeTurnIds.remove(turn.id) && !_disposed) {
         emit(TurnEnded(nextSeq, turn.id, interrupted: true));
       }
@@ -247,6 +251,8 @@ class PluginKernel
 
   @override
   void cancel() {
+    // A priority turn may interrupt while session/create is still in flight.
+    if (_resolveAcpLaunch != null) _acpCancelGeneration++;
     if (_disposed || !_created) return;
     unawaited(
       _fireAndIgnore(
@@ -372,6 +378,10 @@ class PluginKernel
   void setFast(String model, String id) => _fast.selectValue(model, id);
 
   void _select(String kind, String id) {
+    if (kind == 'model' && _resolveAcpLaunch != null) {
+      _pendingSettings.remove('effort');
+      _pendingSelects.remove('effort');
+    }
     _pendingSettings[kind] = id;
     _pendingSelects[kind] = (id: id, model: null);
     emitInfoChanged();
@@ -858,6 +868,11 @@ class PluginKernel
         return false;
       }
       final settings = {...context.settings, ..._pendingSettings};
+      if (_resolveAcpLaunch != null &&
+          _pendingSettings.containsKey('model') &&
+          !_pendingSettings.containsKey('effort')) {
+        settings.remove('effort');
+      }
       final sentSelects = Map<String, ({String id, String? model})>.of(
         _pendingSelects,
       );
@@ -991,7 +1006,14 @@ class PluginKernel
     if (_applyChoice(_model, patch.model)) changed = true;
     if (_applyChoice(_mode, patch.mode)) changed = true;
     if (_applyChoice(_permission, patch.permission)) changed = true;
-    if (_effort.apply(patch.effort)) changed = true;
+    // Generic ACP's thought levels describe just the reported model. Another
+    // model may have different choices, or no reasoning selector at all.
+    if (_effort.apply(
+      patch.effort,
+      scopeToModel: _resolveAcpLaunch != null,
+    )) {
+      changed = true;
+    }
     if (_contextSize.apply(patch.contextSize)) changed = true;
     if (_fast.apply(patch.fast)) changed = true;
     if (patch.commands case final commands?) {
@@ -1124,11 +1146,15 @@ class _PluginModelSetting implements ModelSetting {
   String? _selected;
   bool _toggle;
 
-  bool apply(PluginModelSettingPatch? patch) {
+  bool apply(PluginModelSettingPatch? patch, {bool scopeToModel = false}) {
     if (patch == null) return false;
     var changed = false;
     if (patch.options case final options?) {
-      _options = options;
+      final model = scopeToModel ? _currentModel() : null;
+      _options = model == null ? options : const [];
+      if (scopeToModel) {
+        _optionsByModel = {?model: options};
+      }
       changed = true;
     }
     if (patch.optionsByModel case final byModel?) {
@@ -1147,8 +1173,12 @@ class _PluginModelSetting implements ModelSetting {
     }
     if (patch.hasSelected) {
       _selected = patch.selected;
-      if (_currentModel() case final active? when patch.selected != null) {
-        _selectedByModel[active] = patch.selected!;
+      if (_currentModel() case final active?) {
+        if (patch.selected case final id?) {
+          _selectedByModel[active] = id;
+        } else {
+          _selectedByModel.remove(active);
+        }
       }
       changed = true;
     }

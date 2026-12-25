@@ -271,13 +271,25 @@ class IoKernelPluginManager extends KernelPluginManager {
       _cachedModels[_scopeKey(_canonicalId(pluginId), host)] ?? const [];
 
   @override
-  List<KernelOption> cachedAcpModelsOf(String agentId) =>
+  List<KernelOption> cachedAcpModelsOf(String agentId, {String? host}) =>
       _cachedModels[_modelScopeKey(
         KernelPluginManager.genericAcpId,
-        null,
+        host,
         agentId,
       )] ??
       const [];
+
+  @override
+  Map<String, List<KernelOption>> cachedAcpEffortsOf(
+    String agentId, {
+    String? host,
+  }) =>
+      _cachedEfforts[_modelScopeKey(
+        KernelPluginManager.genericAcpId,
+        host,
+        agentId,
+      )] ??
+      const {};
 
   @override
   Map<String, List<KernelOption>> cachedEffortsOf(
@@ -864,7 +876,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     );
     final isGenericAcp = record.id == KernelPluginManager.genericAcpId;
     var boundAgentId = isGenericAcp
-        ? (context.settings['acpAgentId'] ?? genericAcpAgentId)
+        ? (context.settings['acpAgentId'] ??
+              genericAcpAgentIdForHost(remoteHost))
         : null;
     Map<String, Object?>? legacyLaunch;
     return PluginKernel(
@@ -874,7 +887,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       resolveAcpLaunch: isGenericAcp
           ? (cwd) async {
               if (legacyLaunch case final spec?) return spec;
-              final id = boundAgentId ?? genericAcpAgentId;
+              final id = boundAgentId ?? genericAcpAgentIdForHost(remoteHost);
               final spec = await _resolveAcpLaunch(id, cwd, host: remoteHost);
               boundAgentId = id;
               if (id == null) legacyLaunch = spec;
@@ -888,7 +901,7 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<void> refreshPluginModels(String pluginId, {String? cwd}) {
-    final (host, _) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(pluginId, cwd);
     if (host == null && !_initialized && _initializing != null) {
       return ready.then<void>((_) {
         if (_disposed) return Future<void>.value();
@@ -900,7 +913,11 @@ class IoKernelPluginManager extends KernelPluginManager {
     final existing = _modelRefreshes[key];
     if (existing != null) return existing;
     late final Future<void> future;
-    future = _refreshPluginModels(canonicalId, cwd: cwd).whenComplete(() {
+    future = _refreshPluginModels(
+      canonicalId,
+      host: host,
+      scopedCwd: scopedCwd,
+    ).whenComplete(() {
       if (identical(_modelRefreshes[key], future)) {
         _modelRefreshes.remove(key);
       }
@@ -911,12 +928,12 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   Future<void> _refreshPluginModels(
     String pluginId, {
-    String? cwd,
+    required String? host,
+    required String? scopedCwd,
     String? agentId,
   }) async {
     final record = _find(pluginId);
     if (record == null || _disposed) return;
-    final (host, scopedCwd) = _resolveScope(cwd);
     final isRemote = host != null && host.isNotEmpty;
     final canonicalId = record.id;
     final key = _modelScopeKey(canonicalId, host, agentId);
@@ -931,16 +948,16 @@ class IoKernelPluginManager extends KernelPluginManager {
     Timer? settleTimer;
     try {
       if (canonicalId == KernelPluginManager.genericAcpId && agentId == null) {
-        final agents = _acpAgents?.agents.where((agent) {
-          final config = isRemote
-              ? agent.hostConfigurations[host] ?? agent
-              : agent;
-          return config.command.trim().isNotEmpty || config.registry != null;
-        }).toList();
-        if (agents != null && agents.isNotEmpty) {
+        final agents = genericAcpAgentsForHost(host);
+        if (agents.isNotEmpty) {
           await Future.wait([
             for (final agent in agents)
-              _refreshPluginModels(canonicalId, cwd: cwd, agentId: agent.id),
+              _refreshPluginModels(
+                canonicalId,
+                host: host,
+                scopedCwd: scopedCwd,
+                agentId: agent.id,
+              ),
           ]);
           if (_disposed) return;
           _loadedModels.add(key);
@@ -1136,7 +1153,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     final prevFast = _cachedFast[key];
     final modelsChanged = !listEquals(prevModels, normalizedModels);
     final effortsChanged =
-        normalizedEfforts.isNotEmpty &&
+        (normalizedEfforts.isNotEmpty ||
+            (canonicalId == KernelPluginManager.genericAcpId &&
+                prevEfforts != null)) &&
         !_effortMapsEqual(prevEfforts, normalizedEfforts);
     final contextsChanged =
         normalizedContexts.isNotEmpty &&
@@ -1450,8 +1469,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     final updatedConfig = configOf(record.id);
     final runningProcesses = [
       if (_processes[record.id] case final proc? when proc.isRunning) proc,
-      for (final MapEntry(:key, :value) in _remoteProcesses.entries)
-        if (key.$2 == record.id && value.isRunning) value,
+      // Remote Generic ACP resolves its config separately for each session.
+      if (record.id != KernelPluginManager.genericAcpId)
+        for (final MapEntry(:key, :value) in _remoteProcesses.entries)
+          if (key.$2 == record.id && value.isRunning) value,
     ];
     if (runningProcesses.isNotEmpty) {
       final secrets = await secretsOf(record.id);
@@ -2056,13 +2077,14 @@ class IoKernelPluginManager extends KernelPluginManager {
     }
   }
 
-  static (String? host, String? path) _resolveScope(String? cwd) {
+  static (String? host, String? path) _resolveScope(String id, String? cwd) {
     if (cwd == null || cwd.isEmpty) return (null, cwd);
     final host = RemoteLocation.hostOf(cwd);
     if (host == null) return (null, cwd);
-    // All plugins run locally on desktop even for remote SSH/WSL projects;
-    // do not route cwd-derived model/auxiliary/lifecycle calls to a remote
-    // process or forward a raw `ssh://` URI as a local directory.
+    if (id == KernelPluginManager.genericAcpId) {
+      return (host, RemoteLocation.pathOf(cwd));
+    }
+    // Local plugin processes cannot use SSH/WSL project URIs as paths.
     return (null, null);
   }
 
@@ -2077,7 +2099,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? cwd,
     Future<void>? cancel,
   }) async {
-    final (host, scopedCwd) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(id, cwd);
     if (host == null) await ready;
     if (_disposed) return null;
     final record = _find(id);
@@ -2114,7 +2136,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? remoteSessionId,
     String? cwd,
   }) async {
-    final (host, scopedCwd) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(id, cwd);
     if (host == null) await ready;
     if (_disposed) return;
     final record = _find(id);
@@ -2143,7 +2165,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? remoteSessionId,
     String? cwd,
   }) async {
-    final (host, scopedCwd) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(id, cwd);
     if (host == null) await ready;
     if (_disposed) return null;
     final record = _find(id);
@@ -2171,7 +2193,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     required String conversationId,
     String? cwd,
   }) async {
-    final (host, scopedCwd) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(id, cwd);
     if (host == null) await ready;
     if (_disposed) return const [];
     final record = _find(id);
@@ -2194,7 +2216,7 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   @override
   Future<void> warmPlugin(String id, {String? cwd}) async {
-    final (host, scopedCwd) = _resolveScope(cwd);
+    final (host, scopedCwd) = _resolveScope(id, cwd);
     if (host == null) await ready;
     if (_disposed) return;
     final record = _find(id);
@@ -2644,6 +2666,9 @@ class IoKernelPluginManager extends KernelPluginManager {
     String? host,
   }) async {
     if (agentId == null) {
+      if (host != null) {
+        throw StateError('Select an ACP Agent configured on $host.');
+      }
       final config = configOf(KernelPluginManager.genericAcpId);
       if (config['command'] case final String command
           when command.trim().isNotEmpty) {
@@ -2683,7 +2708,7 @@ class IoKernelPluginManager extends KernelPluginManager {
         RemoteLocation.hostOf(cwd) != host) {
       throw StateError('The ACP Agent must run on the workspace host.');
     }
-    final config = agent.forHost(host);
+    final config = genericAcpConfigForHost(agent, host);
     var command = config.command;
     var arguments = config.arguments;
     var environment = config.environment;
@@ -2706,6 +2731,10 @@ class IoKernelPluginManager extends KernelPluginManager {
       'command': command,
       'args': arguments,
       'env': environment,
+      if (config.skillsDirectory.isNotEmpty)
+        'skillsDirectory': config.skillsDirectory,
+      if (config.rulesDirectory.isNotEmpty)
+        'rulesDirectory': config.rulesDirectory,
       if (cwd != null) 'cwd': RemoteLocation.pathOf(cwd),
     };
   }
@@ -2783,6 +2812,7 @@ class IoKernelPluginManager extends KernelPluginManager {
       throw StateError('Remote plugins are not configured on this host.');
     }
     return _remoteProcesses.putIfAbsent((host, record.id), () {
+      final isGenericAcp = record.id == KernelPluginManager.genericAcpId;
       return PluginProcess(
         pluginId: record.id,
         pluginDir: '',
@@ -2790,11 +2820,15 @@ class IoKernelPluginManager extends KernelPluginManager {
         remoteLauncher: () => bridge.openChannel(host, record.id),
         pluginDataDir: _installer.dataDirFor(record.id),
         logsDir: _logsDir,
-        readConfig: () => configOf(record.id),
-        resolveAcpLaunch: record.id == KernelPluginManager.genericAcpId
-            ? (cwd) => _resolveAcpLaunch(genericAcpAgentId, cwd, host: host)
+        readConfig: isGenericAcp ? null : () => configOf(record.id),
+        resolveAcpLaunch: isGenericAcp
+            ? (cwd) => _resolveAcpLaunch(
+                genericAcpAgentIdForHost(host),
+                cwd,
+                host: host,
+              )
             : null,
-        readSecrets: () => secretsOf(record.id),
+        readSecrets: isGenericAcp ? null : () => secretsOf(record.id),
         readLocale: _readLocale,
         onOpenUrl: _onOpenUrl,
         onGetSecret: (key) =>

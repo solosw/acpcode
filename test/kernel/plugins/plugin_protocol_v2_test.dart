@@ -1587,7 +1587,13 @@ void main() {
       addTearDown(transport.close);
 
       final emitted = <Map<String, Object?>>[];
-      final sub = transport.messages.listen(emitted.add);
+      final toolStarted = Completer<void>();
+      final sub = transport.messages.listen((message) {
+        emitted.add(message);
+        if (message['type'] == 'assistant' && !toolStarted.isCompleted) {
+          toolStarted.complete();
+        }
+      });
       addTearDown(sub.cancel);
 
       transport.write({
@@ -1595,7 +1601,7 @@ void main() {
         'uuid': 'u1',
         'message': {'role': 'user', 'content': 'run checks'},
       });
-      await Future<void>.delayed(const Duration(milliseconds: 40));
+      await toolStarted.future.timeout(const Duration(seconds: 5));
       expect(process1Starts, 1);
       expect(process1.activeInstances, 1);
 

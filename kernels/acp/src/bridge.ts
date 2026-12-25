@@ -1,5 +1,4 @@
 import {
-  existsSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -18,6 +17,7 @@ import {
 } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
+import { agentBrief, mergeCommands, promptBlocks, systemPrompt } from "./prompt.ts";
 
 import {
   findExecutable,
@@ -30,6 +30,7 @@ import {
 } from "@baocode/kernel-sdk";
 import type {
   ApprovalPreview,
+  ChatItem,
   CommandStatus,
   DiffLine,
   ForeignBrief,
@@ -64,6 +65,8 @@ import {
   AcpClient,
   AcpError,
 } from "./client.ts";
+import { AcpSubagents } from "./subagents.ts";
+import { ManagedTerminal } from "./terminal.ts";
 import type {
   AcpKernelOptions,
   AcpLaunchPurpose,
@@ -73,7 +76,6 @@ import type {
 
 const DEFAULT_VERSION_TIMEOUT_MS = 3_000;
 const DEFAULT_INIT_TIMEOUT_MS = 60_000;
-const DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
 const DEFAULT_CANCEL_GRACE_MS = 10_000;
 const MAX_LCS_CELLS = 250_000;
 const MAX_SYMLINK_DEPTH = 40;
@@ -267,14 +269,15 @@ function isWithinCanonicalDir(rootReal: string, candidateReal: string): boolean 
   );
 }
 
-function resolveWorkspacePath(workspaceRoot: string, rawPath: string): string {
+function resolveWorkspacePath(workspaceRoot: string, rawPath: string, folders: string[]): string {
   const normalized = parseAcpFilePath(rawPath);
   const rootReal = realpathWithMissingTail(workspaceRoot);
   const candidate = isAbsolute(normalized)
     ? normalized
     : resolve(workspaceRoot, normalized);
   const candidateReal = realpathWithMissingTail(candidate);
-  if (!isWithinCanonicalDir(rootReal, candidateReal)) {
+  if (!isWithinCanonicalDir(rootReal, candidateReal) &&
+      !folders.some(folder => isWithinCanonicalDir(folder, candidateReal))) {
     throw new AcpError(
       ACP_PATH_FORBIDDEN,
       `Path "${rawPath}" escapes workspace "${workspaceRoot}"`,
@@ -295,6 +298,7 @@ function resolveReadablePath(
   rawPath: string,
   brief?: ForeignBrief,
   handoffDir?: string,
+  folders: string[] = [],
 ): string {
   const normalized = parseAcpFilePath(rawPath);
   const candidate = isAbsolute(normalized)
@@ -303,7 +307,8 @@ function resolveReadablePath(
   const candidateReal = realpathWithMissingTail(candidate);
 
   const rootReal = realpathWithMissingTail(workspaceRoot);
-  if (isWithinCanonicalDir(rootReal, candidateReal)) {
+  if (isWithinCanonicalDir(rootReal, candidateReal) ||
+      folders.some(folder => isWithinCanonicalDir(folder, candidateReal))) {
     return candidateReal;
   }
 
@@ -794,12 +799,23 @@ function parseConfigOptions(
   raw: unknown,
   configOptionIds: Map<string, string>,
   customParser?: (raw: unknown) => Partial<KernelStatePatch>,
+  complete = false,
 ): KernelStatePatch {
   const patch: KernelStatePatch = {};
   if (Array.isArray(raw)) {
+    // A standard ACP configuration is a snapshot. A model switch may remove
+    // a selector entirely, including its former config id and choices.
+    if (complete) {
+      for (const kind of ["model", "mode", "effort"] as const) {
+        if (configOptionIds.delete(kind)) {
+          patch[kind] = { options: [], selected: null };
+        }
+      }
+    }
     for (const item of raw) {
       if (!item || typeof item !== "object") continue;
       const opt = item as Record<string, unknown>;
+      if (complete && opt.type !== undefined && opt.type !== "select") continue;
       const optId = asString(opt.id);
       if (!optId) continue;
       const category = (asString(opt.category) ?? "").toLowerCase();
@@ -827,32 +843,28 @@ function parseConfigOptions(
           })
         : [];
       const options = parseOptionsList(rawChoices);
+      const choice = {
+        ...(options.length > 0 || (complete && Array.isArray(opt.options)) ? { options } : {}),
+        selected,
+      };
 
-      if (category === "model" || lowerId === "model" || lowerId.endsWith("_model")) {
+      // A Generic ACP agent can use any config id, including one that
+      // resembles a different setting. Prefer the category it declares.
+      const inferId = !complete || !category;
+      if (category === "model" || (inferId && (lowerId === "model" || lowerId.endsWith("_model")))) {
         configOptionIds.set("model", optId);
-        patch.model = {
-          ...(options.length > 0 ? { options } : {}),
-          selected,
-        };
-      } else if (category === "mode" || lowerId === "mode") {
+        patch.model = choice;
+      } else if (category === "mode" || (inferId && lowerId === "mode")) {
         configOptionIds.set("mode", optId);
-        patch.mode = {
-          ...(options.length > 0 ? { options } : {}),
-          selected,
-        };
+        patch.mode = choice;
       } else if (
         category === "thought_level" ||
         category === "reasoning_effort" ||
         category === "effort" ||
-        lowerId.includes("thought") ||
-        lowerId.includes("effort") ||
-        lowerId.includes("reasoning")
+        (inferId && (lowerId.includes("thought") || lowerId.includes("effort") || lowerId.includes("reasoning")))
       ) {
         configOptionIds.set("effort", optId);
-        patch.effort = {
-          ...(options.length > 0 ? { options } : {}),
-          selected,
-        };
+        patch.effort = choice;
       }
     }
   }
@@ -866,9 +878,15 @@ function parseSessionMetadata(
   res: Record<string, unknown>,
   configOptionIds: Map<string, string>,
   customParser?: (raw: unknown) => Partial<KernelStatePatch>,
+  complete = false,
 ): KernelStatePatch {
   const patch: KernelStatePatch = {};
-  if (res.modes && typeof res.modes === "object") {
+  if (Array.isArray(res.modes)) {
+    patch.mode = {
+      options: parseOptionsList(res.modes),
+      selected: asString(res.currentModeId) ?? null,
+    };
+  } else if (res.modes && typeof res.modes === "object") {
     const modes = asRecord(res.modes);
     const options = parseOptionsList(modes.availableModes ?? modes.options);
     const selected = asString(modes.currentModeId ?? modes.selected);
@@ -889,7 +907,7 @@ function parseSessionMetadata(
   if (res.configOptions !== undefined) {
     Object.assign(
       patch,
-      parseConfigOptions(res.configOptions, configOptionIds, customParser),
+      parseConfigOptions(res.configOptions, configOptionIds, customParser, complete),
     );
   }
   return patch;
@@ -1013,134 +1031,7 @@ function buildMergedEnv(
   };
 }
 
-// --- Managed Terminals -------------------------------------------------------
-
-interface ManagedTerminal {
-  id: string;
-  proc: ReturnType<typeof Bun.spawn>;
-  outputBytes: Uint8Array;
-  outputLimit: number;
-  truncated: boolean;
-  exitStatus: { exitCode: number | null; signal: string | null } | null;
-  done: Promise<{ exitCode: number | null; signal: string | null }>;
-}
-
-const textDecoder = new TextDecoder("utf-8");
 const textEncoder = new TextEncoder();
-
-function appendBounded(term: ManagedTerminal, chunk: Uint8Array): void {
-  if (chunk.byteLength === 0) return;
-  const combined = new Uint8Array(term.outputBytes.byteLength + chunk.byteLength);
-  combined.set(term.outputBytes, 0);
-  combined.set(chunk, term.outputBytes.byteLength);
-  if (combined.byteLength > term.outputLimit) {
-    term.outputBytes = combined.slice(combined.byteLength - term.outputLimit);
-    term.truncated = true;
-  } else {
-    term.outputBytes = combined;
-  }
-}
-
-async function pumpStream(
-  stream: ReadableStream<Uint8Array> | number | null | undefined,
-  onChunk: (chunk: Uint8Array) => void,
-): Promise<void> {
-  if (!stream || typeof stream === "number") return;
-  const reader = stream.getReader();
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value) onChunk(value);
-    }
-  } catch {
-    // Ignore stream cancellation on kill.
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-function spawnManagedTerminal(
-  id: string,
-  params: Record<string, unknown>,
-  workspaceRoot: string,
-  baseEnv: Record<string, string | undefined>,
-): ManagedTerminal {
-  const command = asString(params.command);
-  if (!command) {
-    throw new AcpError(ACP_INTERNAL_ERROR, "terminal/create missing command");
-  }
-  const hasArgs = Array.isArray(params.args);
-  const args = hasArgs ? (params.args as unknown[]).map(String) : [];
-  const rawCwd = asString(params.cwd);
-  const termCwd = rawCwd
-    ? resolveWorkspacePath(workspaceRoot, rawCwd)
-    : workspaceRoot;
-  const outputLimit = Math.max(
-    1024,
-    asNumber(params.outputByteLimit) ?? DEFAULT_TERMINAL_OUTPUT_LIMIT,
-  );
-
-  const envMap: Record<string, string> = {};
-  for (const [k, v] of Object.entries(baseEnv)) {
-    if (v !== undefined) envMap[k] = v;
-  }
-  if (Array.isArray(params.env)) {
-    for (const entry of params.env) {
-      if (entry && typeof entry === "object") {
-        const rec = entry as Record<string, unknown>;
-        const name = asString(rec.name);
-        if (name && typeof rec.value === "string") envMap[name] = rec.value;
-      }
-    }
-  } else if (params.env && typeof params.env === "object") {
-    for (const [k, v] of Object.entries(params.env as Record<string, unknown>)) {
-      if (typeof v === "string") envMap[k] = v;
-    }
-  }
-
-  let argv: string[];
-  if (!hasArgs && /[\s|&;<>()$`"']/.test(command) && !existsSync(command)) {
-    argv =
-      process.platform === "win32"
-        ? ["cmd.exe", "/c", command]
-        : ["/bin/sh", "-c", command];
-  } else {
-    argv = [command, ...args];
-  }
-
-  const proc = Bun.spawn(argv, {
-    cwd: termCwd,
-    env: envMap,
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-    windowsHide: true,
-  });
-
-  const term: ManagedTerminal = {
-    id,
-    proc,
-    outputBytes: new Uint8Array(0),
-    outputLimit,
-    truncated: false,
-    exitStatus: null,
-    done: Promise.resolve({ exitCode: null, signal: null }),
-  };
-
-  const outDone = pumpStream(proc.stdout, (c) => appendBounded(term, c));
-  const errDone = pumpStream(proc.stderr, (c) => appendBounded(term, c));
-
-  term.done = proc.exited.then(async (exitCode) => {
-    await Promise.allSettled([outDone, errDone]);
-    const signal =
-      typeof proc.signalCode === "string" ? proc.signalCode : null;
-    term.exitStatus = { exitCode, signal };
-    return term.exitStatus;
-  });
-
-  return term;
-}
 
 // --- Tracked Tool Call -------------------------------------------------------
 
@@ -1153,14 +1044,13 @@ interface TrackedToolCall {
   rawInput: Record<string, unknown>;
   rawOutput?: unknown;
   content: unknown[];
+  // Keep the last output after terminal/release, without retaining the process.
+  terminals?: Map<string, { output: string; command: string; status: CommandStatus }>;
   location?: string;
   startedAt: number;
 }
 
-function toolCallOutput(
-  call: TrackedToolCall,
-  terminals: Map<string, ManagedTerminal>,
-): string | undefined {
+function toolCallOutput(call: TrackedToolCall): string | undefined {
   const parts: string[] = [];
   for (const block of call.content) {
     if (!block || typeof block !== "object") continue;
@@ -1170,12 +1060,9 @@ function toolCallOutput(
       if (text) parts.push(text);
     } else if (rec.type === "terminal") {
       const termId = asString(rec.terminalId ?? rec.id);
-      const term = termId ? terminals.get(termId) : undefined;
-      if (term) {
-        parts.push(textDecoder.decode(term.outputBytes));
-      } else if (typeof rec.output === "string") {
-        parts.push(rec.output);
-      }
+      const term = termId ? call.terminals?.get(termId) : undefined;
+      if (term?.output) parts.push(term.output);
+      else if (!term && typeof rec.output === "string") parts.push(rec.output);
     } else if (typeof rec.text === "string" && rec.type !== "diff") {
       parts.push(rec.text);
     }
@@ -1418,25 +1305,37 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       ) {
         return [];
       }
-      const res = await client.request(
-        "session/list",
-        cwd ? { cwd } : {},
-      );
-      const rawList = Array.isArray(res.sessions) ? res.sessions : [];
       const records: SessionRecord[] = [];
-      for (const item of rawList) {
-        if (!item || typeof item !== "object") continue;
-        const rec = item as Record<string, unknown>;
-        const id = asString(rec.sessionId ?? rec.id);
-        if (!id) continue;
-        records.push({
-          id,
-          title: asString(rec.title ?? rec.name) ?? "",
-          updatedAt: parseTimestampMs(rec.updatedAt ?? rec.updated_at),
-          cwd: normalizeAcpPath(asString(rec.cwd) ?? cwd ?? ""),
-          ...(asString(rec.path) ? { path: asString(rec.path) } : {}),
-        });
-      }
+      const seenCursors = new Set<string>();
+      const deadline = Date.now() + 10_000;
+      let cursor: string | undefined;
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        const page = await client.request("session/list", {
+          ...(cwd ? { cwd } : {}),
+          ...(cursor ? { cursor } : {}),
+        }, { timeoutMs: remaining }).catch(() => null);
+        if (!Array.isArray(page?.sessions)) break;
+        for (const item of page.sessions) {
+          const rec = asRecord(item);
+          const id = asString(rec.sessionId ?? rec.id);
+          if (!id) continue;
+          const path = normalizeAcpPath(asString(rec.cwd) ?? cwd ?? "");
+          if (opts.id === "generic-acp" &&
+              (!isAbsolute(path) || (cwd && relative(cwd, path) !== ""))) continue;
+          records.push({
+            id,
+            title: asString(rec.title ?? rec.name) ?? "",
+            updatedAt: parseTimestampMs(rec.updatedAt ?? rec.updated_at),
+            cwd: path,
+            ...(asString(rec.path) ? { path: asString(rec.path) } : {}),
+          });
+        }
+        cursor = asString(page.nextCursor);
+        if (!cursor || seenCursors.has(cursor)) break;
+        seenCursors.add(cursor);
+      } while (opts.id === "generic-acp");
       records.sort((a, b) => b.updatedAt - a.updatedAt);
       return records;
     } catch (err) {
@@ -1497,6 +1396,13 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
   function createSession(ctx: KernelSessionContext): KernelSession {
     const workspaceRoot = ctx.cwd ? resolve(ctx.cwd) : process.cwd();
+    // Only explicit workspace folders grant write/terminal access. The host
+    // filters SSH locations by host and sends native paths to the runner.
+    const genericAcp = opts.id === "generic-acp";
+    const workspaceFolders = genericAcp
+      ? (ctx.workspace?.folders ?? []).filter(path => isAbsolute(path))
+          .map(path => realpathWithMissingTail(path)).filter(path => !isFilesystemRoot(path))
+      : [];
     const { emit, host } = ctx;
 
     let client: AcpClient | null = null;
@@ -1506,6 +1412,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     let resolvedMcp: ResolvedMcpEndpoints | null = null;
     let lastMcpServers: McpServer[] | null = null;
     let acpSessionId: string | null = ctx.resume?.id ?? null;
+    let transientSession = false;
     let disposed = false;
     let intentionalClose = false;
     let activeTurnId: string | null = null;
@@ -1531,9 +1438,17 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     const seenTurns = new Set<string>();
     const briefInjectedSessions = new Set<string>();
+    let brief = ctx.brief;
+    let promptCaps: Record<string, unknown> = {};
+    let agentCommands: KernelCommand[] = [];
+    let configChanges = Promise.resolve();
+    let modeOptions: KernelOption[] = [];
+    let modelOptions: KernelOption[] = [];
+    let effortOptions: KernelOption[] = [];
+    let serverEffort: string | null = null;
     const desiredSettings: Record<string, string> = {};
     for (const [key, value] of Object.entries(ctx.settings)) {
-      if (key === "endFallback") continue;
+      if (key === "endFallback" || key === "acpAgentId" || key === "historyAlreadyShown") continue;
       if (key === "context") {
         if (!("contextSize" in ctx.settings)) {
           desiredSettings.contextSize = value;
@@ -1546,10 +1461,13 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     const toolCalls = new Map<string, TrackedToolCall>();
     const emittedDiffs = new Set<string>();
     const terminals = new Map<string, ManagedTerminal>();
+    const managedTasks = genericAcp && opts.capabilities?.includes("backgroundTasks");
+    let releasePending = false;
     const pendingApprovals = new Map<
       string,
       {
         options: AcpPermissionOption[];
+        question: boolean;
         resolve: (outcome: {
           outcome: "selected" | "cancelled";
           optionId?: string;
@@ -1559,7 +1477,6 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     let itemSeq = 0;
     let permSeq = 0;
-    let termSeq = 0;
 
     // Active streaming message trackers
     let activeAssistantId: string | null = null;
@@ -1706,17 +1623,55 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       }
     }
 
-    function cleanupTerminals(): void {
-      for (const [id, term] of terminals) {
-        terminals.delete(id);
-        if (term.exitStatus === null) {
-          try {
-            term.proc.kill("SIGTERM");
-          } catch {
-            // Ignore already exited.
+    function publishTasks(): void {
+      if (disposed) return;
+      const tasks = [...subagents.tasks.values()];
+      if (managedTasks) {
+        for (const term of terminals.values()) tasks.push(term.task);
+      }
+      emit.tasks(tasks);
+    }
+
+    function terminalChanged(term: ManagedTerminal): void {
+      if (disposed || !terminals.has(term.id)) return;
+      if (term.toolIds.size) {
+        for (const id of term.toolIds) {
+          if (term.turnId === activeTurnId || subagents.hasParent(id)) {
+            handleToolCallUpdate({ toolCallId: id }, false, term.sessionId);
           }
         }
+      } else if (managedTasks) {
+        const item: ChatItem = {
+          t: "terminal", command: term.command, output: term.output, status: term.status,
+          startedAt: term.startedAt, background: true,
+        };
+        if (!subagents.standaloneTerminal(term.sessionId, term.itemId, item)) {
+          emit.itemUpserted(term.itemId, item);
+        }
       }
+      if (managedTasks) publishTasks();
+      if (releasePending && !activeTurnId && !hasRunningTerminals()) {
+        void releaseClient();
+      }
+    }
+
+    function hasRunningTerminals(): boolean {
+      return !!managedTasks && [...terminals.values()].some((term) => !term.exitStatus);
+    }
+
+    async function releaseClient(): Promise<void> {
+      releasePending = (genericAcp && !!activeTurnId) || hasRunningTerminals() || subagents.hasActiveSession;
+      if (releasePending) return;
+      await stopClient();
+      if (!disposed) emit.health({ status: "idle" });
+    }
+
+    async function cleanupTerminals(): Promise<void> {
+      releasePending = false;
+      const active = [...terminals.values()];
+      terminals.clear();
+      if (managedTasks && active.length) publishTasks();
+      await Promise.all(active.map((term) => term.stop()));
     }
 
     function applyStatePatch(
@@ -1727,6 +1682,12 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         currentModel = patch.model.selected;
         if (confirmed) serverModel = patch.model.selected;
       }
+      if (patch.mode?.options) modeOptions = patch.mode.options;
+      if (patch.model?.options) modelOptions = patch.model.options;
+      if (patch.effort?.options) effortOptions = patch.effort.options;
+      if (patch.effort?.selected !== undefined && confirmed) {
+        serverEffort = patch.effort.selected;
+      }
       if (patch.mode?.selected !== undefined && confirmed) {
         serverMode = patch.mode.selected;
       }
@@ -1735,11 +1696,25 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       }
     }
 
+    function hiddenReplay(): boolean {
+      return genericAcp && loadingHistory &&
+        (!!ctx.sessionId || ctx.settings.historyAlreadyShown === "true");
+    }
+
+    const subagents = new AcpSubagents(emit, publishTasks, extractContentText, flushStreaming, hiddenReplay);
+
+    function publishTool(id: string, item: ChatItem, complete = false, toolId = id): void {
+      if (subagents.attach(toolId, id, item) || hiddenReplay()) return;
+      if (complete) emit.itemCompleted(id, item);
+      else emit.itemUpserted(id, item);
+    }
+
     function handleToolCallUpdate(
       update: Record<string, unknown>,
       isNew: boolean,
+      sessionId: string | undefined,
     ): void {
-      if (isNew) {
+      if (isNew && !subagents.hasParent(asString(update.toolCallId ?? update.id))) {
         flushStreaming();
         clearActivity();
       }
@@ -1755,10 +1730,17 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         };
         toolCalls.set(toolCallId, call);
       }
-      if (typeof update.name === "string") call.name = update.name;
+      const meta = asRecord(asRecord(update._meta).claudeCode);
+      call.name = asString(update.name ?? update.toolName ?? meta.toolName) ?? call.name;
       if (typeof update.kind === "string") call.kind = update.kind;
       if (typeof update.title === "string") call.title = update.title;
-      if (typeof update.status === "string") call.status = update.status;
+      if (typeof update.status === "string") {
+        call.status = update.status;
+        if (genericAcp) {
+          if (call.status === "succeeded" || call.status === "success") call.status = "completed";
+          if (call.status === "error") call.status = "failed";
+        }
+      }
       if (
         update.rawInput &&
         typeof update.rawInput === "object" &&
@@ -1780,7 +1762,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           ...(update.args as Record<string, unknown>),
         };
       }
-      if ("rawOutput" in update) call.rawOutput = update.rawOutput;
+      if (update.rawOutput != null) call.rawOutput = update.rawOutput;
       if (Array.isArray(update.content)) {
         call.content = update.content;
       }
@@ -1799,7 +1781,39 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             call.rawInput.AbsolutePath,
         ) ?? call.location;
       const normalizedPath = rawPath ? normalizeAcpPath(rawPath) : undefined;
-      const output = toolCallOutput(call, terminals);
+      let linked = false;
+      for (const block of call.content) {
+        const rec = asRecord(block);
+        if (rec.type !== "terminal") continue;
+        const id = asString(rec.terminalId ?? rec.id);
+        const term = id ? terminals.get(id) : undefined;
+        if (!term || term.sessionId !== sessionId) continue;
+        if (!term.toolIds.has(toolCallId)) {
+          if (managedTasks && !term.toolIds.size && !subagents.standaloneTerminal(term.sessionId, term.itemId)) {
+            emit.itemRemoved(term.itemId);
+          }
+          term.toolIds.add(toolCallId);
+          linked = true;
+        }
+        call.terminals ??= new Map();
+        call.terminals.set(term.id, { command: term.command, output: term.output, status: term.status });
+      }
+      // ACP content arrays replace the previous list. An omitted array keeps
+      // its links, including the last known output after terminal/release.
+      if (call.terminals && Array.isArray(update.content)) {
+        for (const id of call.terminals.keys()) {
+          if (call.content.some((block) => {
+            const rec = asRecord(block);
+            return rec.type === "terminal" && (rec.terminalId ?? rec.id) === id;
+          })) continue;
+          call.terminals.delete(id);
+          const term = terminals.get(id);
+          if (term?.toolIds.delete(toolCallId)) terminalChanged(term);
+        }
+        if (!call.terminals.size) call.terminals = undefined;
+      }
+      const output = toolCallOutput(call);
+      if (genericAcp && subagents.delegation(call, mapCommandStatus(call.status), output)) return;
       const images = toolCallImages(call);
 
       // Emit diff cards + fileEdited events for any diff content blocks.
@@ -1810,13 +1824,14 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         if (rec.type !== "diff") continue;
         const diffInfo = buildDiffFromBlock(rec, normalizedPath ?? "file");
         const { fileName, directory } = splitPath(diffInfo.path);
-        emit.diff(`${toolCallId}:diff:${i}`, {
+        publishTool(`${toolCallId}:diff:${i}`, {
+          t: "diff",
           fileName,
           directory,
           lines: diffInfo.lines,
           added: diffInfo.added,
           removed: diffInfo.removed,
-        });
+        }, false, toolCallId);
 
         const diffKey = `${toolCallId}:${i}:${diffInfo.path}`;
         const isTerminalStatus =
@@ -1865,17 +1880,24 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
       if (
         !isMcpTool &&
-        call.kind === "execute" &&
-        (command || hasTerminalBlock || output !== undefined)
+        (call.kind === "execute" || call.terminals) &&
+        (command || hasTerminalBlock || output !== undefined || call.terminals)
       ) {
-        const cmdText = command ?? call.title ?? call.name ?? "command";
-        emit.terminal(toolCallId, {
+        const attached = [...(call.terminals?.values() ?? [])];
+        const cmdText = command ?? attached[0]?.command ?? call.title ?? call.name ?? "command";
+        publishTool(toolCallId, {
+          t: "terminal",
           command: cmdText,
           output: output ?? "",
           ...(call.title && call.title !== cmdText ? { description: call.title } : {}),
-          status: mapCommandStatus(call.status),
+          status: attached.some((t) => t.status === "running") ? "running"
+            : attached.some((t) => t.status === "failed") ? "failed"
+            : attached.length && mapCommandStatus(call.status) !== "failed" ? "succeeded"
+            : mapCommandStatus(call.status),
+          ...(managedTasks && attached.length ? { background: true } : {}),
           startedAt: call.startedAt,
         });
+        if (linked && managedTasks) publishTasks();
       } else {
         const mappedKind = isMcpTool ? "mcp" : mapToolKind(call.kind);
         const target =
@@ -1883,7 +1905,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           (normalizedPath ? splitPath(normalizedPath).fileName : undefined) ??
           call.name ??
           "tool";
-        emit.tool(toolCallId, {
+        publishTool(toolCallId, {
+          t: "tool",
           kind: mappedKind,
           target,
           ...(normalizedPath ? { path: normalizedPath } : {}),
@@ -1905,7 +1928,19 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       const update = asRecord(params.update ?? params);
       const kind = asString(update.sessionUpdate ?? update.type);
       if (!kind) return;
+      const sessionId = asString(params.sessionId) ?? acpSessionId ?? undefined;
+      if (genericAcp && subagents.route(acpSessionId, sessionId, kind, update, handleToolCallUpdate)) {
+        if (releasePending && !activeTurnId && !subagents.hasActiveSession && !hasRunningTerminals()) {
+          queueMicrotask(() => { if (releasePending && !activeTurnId) void releaseClient(); });
+        }
+        return;
+      }
 
+      // Restore child routing and tool patches above, but never append a
+      // second copy of a transcript already restored from local JSONL.
+      if (hiddenReplay() &&
+          !["available_commands_update", "config_option_update", "config_options_update",
+            "current_mode_update", "usage_update"].includes(kind)) return;
       switch (kind) {
         case "agent_message_chunk": {
           flushThought();
@@ -1967,11 +2002,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         }
 
         case "tool_call":
-          handleToolCallUpdate(update, true);
-          break;
-
         case "tool_call_update":
-          handleToolCallUpdate(update, false);
+          handleToolCallUpdate(update, kind === "tool_call", sessionId);
           break;
 
         case "plan": {
@@ -2019,9 +2051,12 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
                 ? { description: asString(rec.description) }
                 : {}),
               ...(hint ? { argumentHint: hint } : {}),
+              ...(genericAcp && rec.type === "skill" ? { isSkill: true } : {}),
+              ...(genericAcp && asString(rec.path) ? { filePath: asString(rec.path) } : {}),
             });
           }
-          emit.state({ commands });
+          agentCommands = commands;
+          emit.state({ commands: genericAcp ? mergeCommands(commands, brief) : commands });
           break;
         }
 
@@ -2035,7 +2070,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         case "config_options_update": {
           const raw = update.configOptions ?? update.options;
           applyStatePatch(
-            parseConfigOptions(raw, configOptionIds, opts.parseConfigOptions),
+            parseConfigOptions(raw, configOptionIds, opts.parseConfigOptions, genericAcp),
           );
           break;
         }
@@ -2111,8 +2146,22 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       method: string,
       params: Record<string, unknown>,
     ): Promise<unknown> {
+      if (genericAcp && (method === "fs/read_text_file" || method === "fs/write_text_file")) {
+        const session = asString(params.sessionId);
+        if (!session || (session !== acpSessionId && !subagents.hasSession(session))) {
+          throw new AcpError(ACP_INVALID_PARAMS, "Unknown filesystem session");
+        }
+        const path = asString(params.path);
+        if (!path || path.includes("\0") || !isAbsolute(path)) {
+          throw new AcpError(ACP_INVALID_PARAMS, "Expected an absolute path on the Agent host");
+        }
+        if (method === "fs/write_text_file" && typeof params.content !== "string") {
+          throw new AcpError(ACP_INVALID_PARAMS, "Expected text content");
+        }
+      }
       switch (method) {
         case "session/request_permission": {
+          if (cancelled || disposed) return { outcome: { outcome: "cancelled" } };
           const rawOptions = Array.isArray(params.options) ? params.options : [];
           const options: AcpPermissionOption[] = rawOptions
             .map((entry) => {
@@ -2123,16 +2172,17 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
               return {
                 optionId,
                 name: asString(rec.name ?? rec.label) ?? optionId,
-                kind: asString(rec.kind),
+                kind: asString(rec.kind)?.replaceAll("-", "_"),
               };
             })
             .filter((o): o is AcpPermissionOption => o !== null);
 
           const toolCall = asRecord(params.toolCall);
-          const rawInput = asRecord(toolCall.rawInput ?? toolCall.args);
-          const title =
-            asString(toolCall.title ?? params.title) ??
-            "Allow tool execution";
+          const rawInput = asRecord(
+            toolCall.rawInput ?? toolCall.raw_input ?? toolCall.input ?? toolCall.args,
+          );
+          const requestTitle = asString(toolCall.title ?? params.title);
+          const title = requestTitle ?? "Allow tool execution";
           const toolName =
             asString(toolCall.name ?? toolCall.kind ?? params.toolName) ??
             "tool";
@@ -2140,6 +2190,29 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
           let preview: ApprovalPreview | undefined;
           const content = Array.isArray(toolCall.content) ? toolCall.content : [];
+          const previous = toolCalls.get(asString(toolCall.toolCallId) ?? "");
+          const commandChoice = toolCall.kind === "command" ||
+            toolCall.kind === "slash_command" ||
+            ((!toolCall.kind || toolCall.kind === "other") && title.startsWith("/"));
+          const asksUser = [
+            title, toolName, toolCall.toolName, params.toolName, rawInput.name,
+            asRecord(asRecord(toolCall._meta).claudeCode).toolName,
+            previous?.name, previous?.title,
+          ].some((name) => typeof name === "string" &&
+            /(?:askuser|askuserquestion|requestuserinput)$/.test(
+              name.toLowerCase().replace(/[^a-z]/g, ""),
+            ));
+          const prompt = content.map(extractContentText).filter(Boolean).join("\n\n");
+          // Some agents encode each answer as a separate allow_once option.
+          const kinds = options.map((option) => option.kind);
+          const question = genericAcp && (
+            commandChoice || asksUser ||
+            kinds.some((kind) => !kind || !/^(allow|reject)_(once|always)$/.test(kind)) ||
+            new Set(kinds).size !== kinds.length ||
+            (toolCall.kind === "other" && prompt.length > 0 &&
+              !kinds.some((kind) => kind?.startsWith("reject_")))
+          );
+          if (question && !options.length) return { outcome: { outcome: "cancelled" } };
           const diffBlock = content.find(
             (b) => b && typeof b === "object" && (b as Record<string, unknown>).type === "diff",
           ) as Record<string, unknown> | undefined;
@@ -2177,8 +2250,25 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           }>((resolvePromise) => {
             pendingApprovals.set(requestId, {
               options,
+              question,
               resolve: resolvePromise,
             });
+            if (question) {
+              const questionTitle = requestTitle ??
+                (commandChoice ? "Choose a command" : "Choose an option");
+              emit.interactionRequested({
+                type: "question",
+                id: requestId,
+                title: commandChoice ? "Choose a command" : questionTitle,
+                questions: [{
+                  header: commandChoice ? "Command" : questionTitle,
+                  prompt: prompt || questionTitle,
+                  options: options.map((option) => ({ label: option.name })),
+                  allowOther: false,
+                }],
+              });
+              return;
+            }
             emit.interactionRequested({
               type: "approval",
               id: requestId,
@@ -2204,8 +2294,9 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           const resolved = resolveReadablePath(
             workspaceRoot,
             rawPath,
-            ctx.brief,
+            brief,
             ctx.handoffDir,
+            workspaceFolders,
           );
           let text = readFileSync(resolved, "utf-8");
           const startLine = asNumber(params.line);
@@ -2232,9 +2323,16 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           }
           const content =
             typeof params.content === "string" ? params.content : "";
-          const resolved = resolveWorkspacePath(workspaceRoot, rawPath);
+          const resolved = resolveWorkspacePath(workspaceRoot, rawPath, workspaceFolders);
+          if (genericAcp && (cancelled || loadingHistory)) {
+            throw new AcpError(ACP_INTERNAL_ERROR, "Cannot write while inactive");
+          }
+          const generation = startGen;
           await ctx.beforeEdit(resolved);
           try {
+            if (genericAcp && (cancelled || disposed || generation !== startGen)) {
+              throw new AcpError(ACP_INTERNAL_ERROR, "Write cancelled during checkpoint");
+            }
             mkdirSync(dirname(resolved), { recursive: true });
             writeFileSync(resolved, textEncoder.encode(content));
           } finally {
@@ -2243,74 +2341,45 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           return {};
         }
 
-        case "terminal/create": {
+        case "terminal/create":
+        case "terminal/output":
+        case "terminal/wait_for_exit":
+        case "terminal/kill":
+        case "terminal/release": {
           if (disablesBuiltinTools) {
             throw new AcpError(ACP_PATH_FORBIDDEN, DISABLED_LOCAL_TOOL_MESSAGE);
           }
-          const terminalId = `acp-term:${++termSeq}`;
-          const term = spawnManagedTerminal(
-            terminalId,
-            params,
-            workspaceRoot,
-            currentEnv,
-          );
-          terminals.set(terminalId, term);
-          return { terminalId };
-        }
-
-        case "terminal/output": {
-          const terminalId = asString(params.terminalId);
-          const term = terminalId ? terminals.get(terminalId) : undefined;
-          if (!term) {
-            throw new AcpError(
-              ACP_INTERNAL_ERROR,
-              `Unknown terminalId "${terminalId ?? ""}"`,
-            );
+          const sessionId = asString(params.sessionId) ?? (genericAcp ? null : acpSessionId);
+          if (!sessionId || (sessionId !== acpSessionId && !subagents.hasSession(sessionId))) {
+            throw new AcpError(ACP_INVALID_PARAMS, "Unknown terminal session");
           }
-          return {
-            output: textDecoder.decode(term.outputBytes),
-            truncated: term.truncated,
-            exitStatus: term.exitStatus,
-          };
-        }
-
-        case "terminal/wait_for_exit": {
-          const terminalId = asString(params.terminalId);
-          const term = terminalId ? terminals.get(terminalId) : undefined;
-          if (!term) {
-            throw new AcpError(
-              ACP_INTERNAL_ERROR,
-              `Unknown terminalId "${terminalId ?? ""}"`,
-            );
-          }
-          return await term.done;
-        }
-
-        case "terminal/kill": {
-          const terminalId = asString(params.terminalId);
-          const term = terminalId ? terminals.get(terminalId) : undefined;
-          if (term && term.exitStatus === null) {
-            try {
-              term.proc.kill("SIGTERM");
-            } catch {
-              // Ignore already exited.
+          if (method === "terminal/create") {
+            if (disposed || !client || client.closed || cancelled || loadingHistory || intentionalClose) {
+              throw new AcpError(ACP_INTERNAL_ERROR, "Cannot start terminal while inactive");
             }
+            const terminalId = `acp-term:${crypto.randomUUID()}`;
+            const term = new ManagedTerminal(
+              terminalId, sessionId, activeTurnId, params,
+              (cwd) => cwd ? resolveWorkspacePath(workspaceRoot, cwd, workspaceFolders) : workspaceRoot,
+              currentEnv, genericAcp, terminalChanged,
+            );
+            terminals.set(terminalId, term);
+            terminalChanged(term);
+            return { terminalId };
           }
-          return {};
-        }
-
-        case "terminal/release": {
-          const terminalId = asString(params.terminalId);
-          const term = terminalId ? terminals.get(terminalId) : undefined;
-          if (term) {
-            terminals.delete(terminalId!);
-            if (term.exitStatus === null) {
-              try {
-                term.proc.kill("SIGTERM");
-              } catch {
-                // Ignore already exited.
-              }
-            }
+          const id = asString(params.terminalId);
+          const term = id ? terminals.get(id) : undefined;
+          if (!term || term.sessionId !== sessionId) {
+            throw new AcpError(ACP_INVALID_PARAMS, "Unknown terminalId");
+          }
+          if (method === "terminal/output") {
+            return { output: term.output, truncated: term.truncated, exitStatus: term.exitStatus };
+          }
+          if (method === "terminal/wait_for_exit") return await term.done;
+          await term.stop();
+          if (method === "terminal/release") {
+            terminals.delete(term.id);
+            if (managedTasks) publishTasks();
           }
           return {};
         }
@@ -2330,18 +2399,39 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       id: string,
     ): Promise<void> {
       const configId = configOptionIds.get(kind);
+      if (genericAcp) {
+        // Read these after previous requests have settled. A model can change
+        // both the thought-level choices and the id used to set them.
+        if (kind === "model" && modelOptions.length && !modelOptions.some(o => o.id === id)) {
+          emit.state({ model: { options: modelOptions, selected: serverModel } });
+          return;
+        }
+        if (kind === "effort" && (!configId || !effortOptions.some(o => o.id === id))) {
+          emit.state({ effort: { options: effortOptions, selected: serverEffort } });
+          return;
+        }
+        if (kind === "mode" && !modeOptions.some(o => o.id === id)) {
+          emit.state({ mode: { options: modeOptions, selected: serverMode } });
+          return;
+        }
+        if ((kind === "effort" && serverEffort === id) ||
+            (kind === "mode" && serverMode === id) ||
+            (kind === "model" && serverModel === id)) return;
+      }
       if (configId) {
         const res = await activeClient.request("session/set_config_option", {
           sessionId,
           configId,
           value: id,
         });
+        if (client !== activeClient) return;
         if (res.configOptions !== undefined) {
           applyStatePatch(
             parseConfigOptions(
               res.configOptions,
               configOptionIds,
               opts.parseConfigOptions,
+              genericAcp,
             ),
           );
         }
@@ -2352,7 +2442,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           sessionId,
           modeId: id,
         });
-        applyStatePatch({ mode: { selected: id } });
+        if (client === activeClient) applyStatePatch({ mode: { selected: id } });
         return;
       }
       if (kind === "model") {
@@ -2360,7 +2450,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           sessionId,
           modelId: id,
         });
-        applyStatePatch({ model: { selected: id } });
+        if (client === activeClient) applyStatePatch({ model: { selected: id } });
         return;
       }
       await activeClient.request("session/set_config_option", {
@@ -2372,8 +2462,8 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     async function ensureStarted(): Promise<void> {
       if (disposed) throw new Error("Session has been disposed");
-      if (client && !client.closed && acpSessionId) return;
       if (startPromise) return startPromise;
+      if (client && !client.closed && acpSessionId) return;
 
       const myGen = ++startGen;
       let spawnedClient: AcpClient | null = null;
@@ -2395,9 +2485,25 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         assertActive();
         clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
+        if (genericAcp) {
+          subagents.reset();
+          toolCalls.clear();
+          agentCommands = [];
+          const base = ctx.workspace?.ownPrompt
+            ? { ownPrompt: true, instructions: ctx.workspace.instructions ?? ctx.brief?.instructions,
+                files: [], skills: [], readable: ctx.brief?.readable, directories: ctx.brief?.directories }
+            : ctx.brief ?? { instructions: ctx.workspace?.instructions, files: [], skills: [] };
+          brief = disablesBuiltinTools ? base : agentBrief(base, spec, ctx.switches);
+          emit.state({ commands: mergeCommands(agentCommands, brief) });
+        }
         intentionalClose = false;
         serverModel = null;
         serverMode = null;
+        serverEffort = null;
+        modeOptions = [];
+        modelOptions = [];
+        effortOptions = [];
+        configOptionIds.clear();
 
         const nextClient = new AcpClient({
           command: spec.command,
@@ -2405,8 +2511,13 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           cwd: spec.cwd ?? workspaceRoot,
           env: currentEnv,
           defaultTimeoutMs: DEFAULT_INIT_TIMEOUT_MS,
-          onRequest: handleServerRequest,
-          onNotification: handleNotification,
+          onRequest: (method, params) => {
+            if (genericAcp || method.startsWith("terminal/")) assertActive();
+            return handleServerRequest(method, params);
+          },
+          onNotification: (method, params) => {
+            if (!disposed && myGen === startGen) handleNotification(method, params);
+          },
           onLog: (level, message) => host.log(level, `[${opts.id}] ${message}`),
         });
         spawnedClient = nextClient;
@@ -2424,10 +2535,12 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             lastSessionCostUsd = null;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
+            void cleanupTerminals().catch((error) => host.log("warn", String(error)));
             void closeResolvedMcp();
           }
           cancelAllApprovals();
-          if (!intentionalClose && !disposed) {
+          if (!intentionalClose && !disposed && myGen === startGen) {
+            subagents.interrupt();
             emit.health({
               status: "failed",
               message: `${opts.id} exited with code ${code}`,
@@ -2438,15 +2551,15 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
         const initRes = await nextClient.request("initialize", {
           protocolVersion: 1,
-          clientCapabilities: disablesBuiltinTools
-            ? {
-                fs: { readTextFile: false, writeTextFile: false },
-                terminal: false,
-              }
-            : {
-                fs: { readTextFile: true, writeTextFile: true },
-                terminal: true,
-              },
+          clientCapabilities: {
+            ...(genericAcp ? {
+              subagents: {},
+              session: { commands: { skill: {} } },
+              _meta: { "subagent-transcript": true },
+            } : {}),
+            fs: { readTextFile: !disablesBuiltinTools, writeTextFile: !disablesBuiltinTools },
+            terminal: !disablesBuiltinTools,
+          },
           clientInfo: opts.initClientInfo ?? {
             name: "baocode",
             version: host.appVersion || "0.1.0",
@@ -2468,13 +2581,21 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         }
 
         const agentCaps = asRecord(initRes.agentCapabilities);
+        promptCaps = agentCaps;
+        const instruction = genericAcp && brief && !opts.skipBriefInjection
+          ? systemPrompt(brief, agentCaps, (message) => emit.notice("acp:system-prompt", "warning", message))
+          : undefined;
+        // Only advertise new resume markers for Agents that opted in. Still
+        // try older saved sessions if their Agent omitted the capability.
         const canLoad = agentCaps.loadSession !== false;
+        const resumable = !genericAcp || agentCaps.loadSession === true;
 
         const requestWithMcpFallback = async (
           method: "session/new" | "session/load",
           baseParams: Record<string, unknown>,
         ): Promise<Record<string, unknown>> => {
           assertActive();
+          if (instruction) baseParams = { ...baseParams, systemPrompt: instruction };
           const allNames = configuredMcpNames();
           const requiresRemoteMcp = (ctx.mcpServers ?? []).some(
             (s) => s?.name === "remote",
@@ -2564,6 +2685,9 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
         const openSession = async (): Promise<void> => {
           const resumeId = acpSessionId;
+          if (genericAcp && resumeId && !canLoad) {
+            throw new Error("This ACP Agent cannot load the saved session.");
+          }
           if (resumeId && canLoad) {
             lastSessionCostUsd = null;
             loadingHistory = true;
@@ -2580,15 +2704,21 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
                 loadRes,
                 configOptionIds,
                 opts.parseConfigOptions,
+                genericAcp,
               );
               patch.sessionId = acpSessionId;
               patch.loadingHistory = false;
+              // Resume with the Agent's own mode, not the new-chat default.
+              if (genericAcp) delete desiredSettings.mode;
               applyStatePatch(patch);
               return;
             } catch (err) {
               flushStreaming();
               emit.state({ loadingHistory: false });
               assertActive();
+              // A synced host transcript only hands off unseen turns. Falling
+              // back to a blank session here would silently lose its history.
+              if (genericAcp) throw err;
               if (
                 err instanceof AcpError &&
                 (err.closed ||
@@ -2615,12 +2745,19 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             cwd: workspaceRoot,
           });
           acpSessionId = asString(newRes.sessionId) ?? null;
+          transientSession = !resumable;
           const patch = parseSessionMetadata(
             newRes,
             configOptionIds,
             opts.parseConfigOptions,
+            genericAcp,
           );
-          if (acpSessionId) patch.sessionId = acpSessionId;
+          if (acpSessionId) {
+            // A transient session cannot be a resume marker. On reopen the
+            // host will provide the full handoff instead of just unseen turns.
+            if (resumable) patch.sessionId = acpSessionId;
+            if (instruction || (genericAcp && brief?.ownPrompt)) briefInjectedSessions.add(acpSessionId);
+          }
           applyStatePatch(patch);
         };
 
@@ -2700,6 +2837,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
     async function stopClient(): Promise<void> {
       clearTurnTimers();
       startGen++;
+      configChanges = Promise.resolve();
       intentionalClose = true;
       startPromise = null;
       clientProxyKey = null;
@@ -2711,12 +2849,13 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       serverModel = null;
       serverMode = null;
       cancelAllApprovals();
-      cleanupTerminals();
       const active = client;
       client = null;
-      if (active) {
-        await active.close();
+      if (transientSession) {
+        if (acpSessionId) briefInjectedSessions.delete(acpSessionId);
+        acpSessionId = null;
       }
+      await Promise.all([cleanupTerminals(), active?.close()]);
       await closeResolvedMcp();
     }
 
@@ -2747,12 +2886,16 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
     return {
       async prepare(): Promise<void> {
+        releasePending = false;
         await ensureStarted();
       },
 
-      async release(): Promise<void> {
-        await stopClient();
-        if (!disposed) emit.health({ status: "idle" });
+      release: releaseClient,
+
+      async stopTask(taskId: string): Promise<void> {
+        const term = terminals.get(taskId);
+        if (!managedTasks || !term) throw new AcpError(ACP_INVALID_PARAMS, "Unknown terminal task");
+        await term.stop();
       },
 
       async restart(): Promise<void> {
@@ -2762,6 +2905,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
       async send(turn: KernelTurn): Promise<void> {
         if (seenTurns.has(turn.id)) return;
+        releasePending = false;
         seenTurns.add(turn.id);
 
         activeTurnId = turn.id;
@@ -2777,6 +2921,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
         try {
           await ensureStarted();
+          await configChanges;
           if (cancelled || disposed) {
             flushStreaming();
             clearActivity();
@@ -2798,10 +2943,10 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           let reminder: string | null = null;
           if (
             !opts.skipBriefInjection &&
-            ctx.brief &&
+            brief &&
             !briefInjectedSessions.has(acpSessionId)
           ) {
-            reminder = formatForeignBriefReminder(ctx.brief);
+            reminder = formatForeignBriefReminder(brief);
             briefInjectedSessions.add(acpSessionId);
           }
           const isSlashCommand = SLASH_COMMAND_PATTERN.test(
@@ -2812,7 +2957,14 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             prompt.push({ type: "text", text: reminder });
           }
           if (turn.text.length > 0 || !turn.images?.length) {
-            prompt.push({ type: "text", text: turn.text });
+            if (genericAcp) {
+              prompt.push(...promptBlocks(turn.text, agentCommands, brief, promptCaps, acpSessionId, (path) => {
+                if (disablesBuiltinTools) throw new Error(DISABLED_LOCAL_TOOL_MESSAGE);
+                return readFileSync(resolveReadablePath(workspaceRoot, path, brief), "utf8");
+              }));
+            } else {
+              prompt.push({ type: "text", text: turn.text });
+            }
           }
           if (reminder && isSlashCommand) {
             prompt.push({ type: "text", text: reminder });
@@ -2840,6 +2992,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
 
           const stopReason = asString(result.stopReason);
           const interrupted = cancelled || stopReason === "cancelled";
+          if (interrupted) subagents.interrupt();
           const resultMeta = asRecord(result._meta);
           const resultUsage = parseUsage(result.usage ?? resultMeta.usage);
           const resultCostUsd =
@@ -2885,6 +3038,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           flushStreaming();
           clearActivity();
           cancelAllApprovals();
+          if (!disposed) subagents.interrupt();
           const finishedAt = Date.now();
           if (!cancelled && !disposed) {
             const msg = err instanceof Error ? err.message : String(err);
@@ -2902,6 +3056,9 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
           }
+          if (releasePending && !disposed && !activeTurnId) {
+            await releaseClient();
+          }
           if (pendingProxyRestart && !disposed && activeTurnId === null) {
             pendingProxyRestart = false;
             void stopClient()
@@ -2916,6 +3073,7 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
       async cancel(): Promise<void> {
         const targetTurnId = activeTurnId;
         cancelled = true;
+        subagents.interrupt();
         cancelAllApprovals();
         if (client && !client.closed && acpSessionId && targetTurnId) {
           client.notify("session/cancel", { sessionId: acpSessionId });
@@ -2935,7 +3093,16 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
         if (!pending) return;
         pendingApprovals.delete(requestId);
         emit.interactionResolved(requestId);
-        if (answer.type === "approval") {
+        if (pending.question && answer.type === "question") {
+          const pick = answer.skipped ? undefined : answer.picks[0]?.[0];
+          const option = pick === undefined
+            ? pending.options.find((o) => o.kind === "reject_once")
+            : pending.options.find((o) => o.name === pick) ??
+              pending.options.find((o) => o.optionId === pick);
+          pending.resolve(option
+            ? { outcome: "selected", optionId: option.optionId }
+            : { outcome: "cancelled" });
+        } else if (!pending.question && answer.type === "approval") {
           pending.resolve(
             selectPermissionOption(pending.options, answer.decision),
           );
@@ -2964,10 +3131,29 @@ export function createAcpKernel(opts: AcpKernelOptions): KernelDefinition {
           }
           return;
         }
-        if (model && model !== serverModel) {
-          await applySettingToServer(client, acpSessionId, "model", model);
-        }
-        await applySettingToServer(client, acpSessionId, normalizedKind, id);
+        const generation = startGen;
+        const select = async () => {
+          await startPromise;
+          if (disposed || generation !== startGen || !client || !acpSessionId) return;
+          if (model && model !== serverModel) {
+            await applySettingToServer(client, acpSessionId, "model", model);
+          }
+          if (generation !== startGen || disposed) return;
+          if (genericAcp && model && model !== serverModel) return;
+          await applySettingToServer(client, acpSessionId, normalizedKind, id);
+        };
+        if (!genericAcp) return select();
+        configChanges = configChanges.then(select).catch((err) => {
+          if (generation !== startGen || disposed) return;
+          // Roll back optimistic picks without stopping the conversation.
+          emit.state({
+            mode: { selected: serverMode },
+            model: { selected: serverModel },
+            effort: { selected: serverEffort },
+          });
+          emit.notice(`acp_config_error:${++itemSeq}`, "warning", `Could not change ACP configuration: ${String(err)}`);
+        });
+        return configChanges;
       },
 
       mcp(params: McpActionParams): { servers: McpServer[] } | { ok: false } {

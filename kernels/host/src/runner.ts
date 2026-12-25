@@ -324,6 +324,8 @@ function parseForeignBrief(raw: unknown): ForeignBrief | undefined {
       ? { instructions: rec.instructions }
       : {}),
     ...(typeof rec.ownPrompt === "boolean" ? { ownPrompt: rec.ownPrompt } : {}),
+    ...(typeof rec.coreOverride === "string" ? { coreOverride: rec.coreOverride } : {}),
+    ...(typeof rec.coreAppend === "string" ? { coreAppend: rec.coreAppend } : {}),
     ...(typeof rec.appendedSystemPrompt === "string"
       ? { appendedSystemPrompt: rec.appendedSystemPrompt }
       : {}),
@@ -713,6 +715,8 @@ async function main(): Promise<void> {
       args: string[];
       env?: Record<string, string | undefined>;
       cwd?: string;
+      skillsDirectory?: string;
+      rulesDirectory?: string;
     }> {
       const result = await requestHost("host/resolveAcpLaunch", {
         ...(cwd === undefined ? {} : { cwd }),
@@ -732,6 +736,8 @@ async function main(): Promise<void> {
           ? { env: spec.env as Record<string, string | undefined> }
           : {}),
         ...(typeof spec.cwd === "string" ? { cwd: spec.cwd } : {}),
+        ...(typeof spec.skillsDirectory === "string" ? { skillsDirectory: spec.skillsDirectory } : {}),
+        ...(typeof spec.rulesDirectory === "string" ? { rulesDirectory: spec.rulesDirectory } : {}),
       };
     },
     async beforeEdit(instanceId: string, path: string): Promise<void> {

@@ -223,6 +223,8 @@ function parseForeignBrief(raw) {
     ...typeof rec.systemPrompt === "string" ? { systemPrompt: rec.systemPrompt } : {},
     ...typeof rec.instructions === "string" ? { instructions: rec.instructions } : {},
     ...typeof rec.ownPrompt === "boolean" ? { ownPrompt: rec.ownPrompt } : {},
+    ...typeof rec.coreOverride === "string" ? { coreOverride: rec.coreOverride } : {},
+    ...typeof rec.coreAppend === "string" ? { coreAppend: rec.coreAppend } : {},
     ...typeof rec.appendedSystemPrompt === "string" ? { appendedSystemPrompt: rec.appendedSystemPrompt } : {},
     ...typeof rec.text === "string" ? { text: rec.text } : {},
     ...typeof rec.autoMemoryDir === "string" ? { autoMemoryDir: rec.autoMemoryDir } : {},
@@ -509,7 +511,9 @@ async function main() {
         command: spec.command,
         args: spec.args.filter((item) => typeof item === "string"),
         ...spec.env && typeof spec.env === "object" ? { env: spec.env } : {},
-        ...typeof spec.cwd === "string" ? { cwd: spec.cwd } : {}
+        ...typeof spec.cwd === "string" ? { cwd: spec.cwd } : {},
+        ...typeof spec.skillsDirectory === "string" ? { skillsDirectory: spec.skillsDirectory } : {},
+        ...typeof spec.rulesDirectory === "string" ? { rulesDirectory: spec.rulesDirectory } : {}
       };
     },
     async beforeEdit(instanceId, path) {

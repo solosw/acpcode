@@ -2434,7 +2434,19 @@ class ChatComposerState extends State<ChatComposer>
                           ),
                           const SizedBox(width: 2),
                         ],
-                        // With none to pick, one to set up.
+                        // ACP Agents can offer thought levels without models.
+                        if (model == null && !session.health.noModel)
+                          for (final setting in session.modelSettings(''))
+                            if (setting.kind == KernelChoiceKind.effort)
+                              ComposerPicker(
+                                resetScope: session,
+                                options: setting.options,
+                                selected:
+                                    setting.selected ?? setting.options.first,
+                                tapRegionGroupId: widget.tapRegionGroupId,
+                                focusNode: _focusNode,
+                                onSelected: setting.onSelected,
+                              ),
                         if (model != null || session.health.noModel)
                           SessionModelPicker(
                             session: session,

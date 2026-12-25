@@ -28,6 +28,7 @@ import 'package:baocode/kernel/plugins/plugin_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/swarm/swarm_model.dart';
 import 'package:flutter/material.dart' show Colors, FileImage, Icon, Image;
@@ -466,7 +467,11 @@ for await (const line of createInterface({ input: process.stdin })) {
   if (id == null) continue;
   switch (method) {
     case 'initialize':
-      send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
+      send({ id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+      break;
+    case 'session/load':
+      if (params.sessionId !== params.cwd) throw new Error('wrong resumed session');
+      send({ id, result: {} });
       break;
     case 'session/new': {
       const model = { modelId: 'provider/shared', name: process.argv[2] };
@@ -477,6 +482,9 @@ for await (const line of createInterface({ input: process.stdin })) {
           : { configOptions: [{
             id: 'model', category: 'model', type: 'select', currentValue: model.modelId,
             options: [{ value: model.modelId, name: model.name }],
+          }, {
+            id: 'depth', category: 'thought_level', type: 'select', currentValue: 'low',
+            options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
           }] }),
       } });
       break;
@@ -514,6 +522,13 @@ for await (const line of createInterface({ input: process.stdin })) {
         command: bunPath,
         arguments: [agentScript.path, 'other arg'],
         environment: {'TEST_ACP_AGENT': 'other environment'},
+        hostConfigurations: const {
+          'devbox': AcpAgentConfig(
+            id: 'other-agent',
+            label: 'Other Agent',
+            command: 'remote-agent',
+          ),
+        },
       );
       await acpAgents.save([selected]);
       const pluginId = KernelPluginManager.genericAcpId;
@@ -583,6 +598,73 @@ for await (const line of createInterface({ input: process.stdin })) {
           genericAcpModelId(other.id, 'provider/shared'),
         ),
       ]);
+
+      final explicit = options.last.id;
+      final levels = pickerKernel.effort.optionsFor(explicit);
+      expect(levels.map((o) => o.id), ['low', 'high']);
+      expect(pickerKernel.effort.optionsFor(options.first.id), isEmpty);
+      expect(
+        pickerKernel.effort.optionsFor(
+          pluginModelRef(pluginId, genericAcpModelId(other.id, 'another')),
+        ),
+        isEmpty,
+      );
+      final shared = manager.cachedAcpModelsOf(other.id);
+      manager.recordPluginModels(
+        pluginId,
+        shared,
+        agentId: other.id,
+        host: 'devbox',
+        efforts: {'*': [levels.last]},
+      );
+      final remote = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        const KernelContext(cwd: 'ssh://devbox/workspace'),
+        providers: ModelProviders.memory(),
+        start: (_) async => fail('Reading remote options must not launch'),
+      );
+      addTearDown(remote.dispose);
+      expect(remote.effort.optionsFor(explicit).single.id, 'high');
+      expect(remote.model.options.map((o) => o.id), contains(explicit));
+
+      // The coordinator may not have an active chat tab to read models from.
+      final catalog = OrchestratorAgentCatalog.discover(
+        pluginManager: manager,
+        modelProviders: ModelProviders.memory(),
+        selectedModelId: explicit,
+      ).singleWhere((a) => a.agentId == pluginId);
+      expect(
+        catalog.models.map((m) => pluginModelRef(pluginId, m.id)),
+        options.map((o) => o.id),
+      );
+      expect(catalog.models.first.efforts, isEmpty);
+      expect(catalog.models.last.isSelected, isTrue);
+      expect(catalog.models.last.efforts, ['low', 'high']);
+      final remoteCatalog = OrchestratorAgentCatalog.discover(
+        pluginManager: manager,
+        modelProviders: ModelProviders.memory(),
+        cwd: 'ssh://devbox/workspace',
+        selectedModelId: explicit,
+      ).singleWhere((a) => a.agentId == pluginId);
+      expect(remoteCatalog.models.single.isSelected, isTrue);
+      expect(remoteCatalog.models.single.efforts, ['high']);
+      KernelOption? resolve(String model) =>
+          WorkspaceOrchestratorHost.resolveModelSelection(
+            options.toList(),
+            agentId: pluginId,
+            modelId: model,
+          );
+      expect(resolve(catalog.models.last.id)?.id, explicit);
+      expect(resolve(genericAcpAgentModelId(other.id))?.id, explicit);
+      expect(resolve('provider/shared'), isNull);
+      expect(resolve(genericAcpModelId('missing', 'provider/shared')), isNull);
+      expect(pickerKernel.effort.optionsFor(explicit), hasLength(2));
+      pickerKernel.effort.select(explicit, 'low');
+      expect(pickerKernel.effort.selected, 'low');
+      manager.recordPluginModels(pluginId, shared, agentId: other.id);
+      expect(pickerKernel.effort.optionsFor(explicit), isEmpty);
+      expect(pickerKernel.effort.selected, isNull);
+      expect(remote.effort.optionsFor(explicit).single.id, 'high');
 
       final retried = first.events.firstWhere(
         (event) =>

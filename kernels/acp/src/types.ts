@@ -15,6 +15,8 @@ export interface AcpLaunchSpec {
   args: string[];
   env?: Record<string, string | undefined>;
   cwd?: string;
+  skillsDirectory?: string;
+  rulesDirectory?: string;
 }
 
 export interface AcpKernelOptions {

@@ -541,6 +541,8 @@ abstract final class PluginEventCodec {
       _text(map, 'description'),
       _iconFor(_optional(map, 'icon'), Icons.terminal_rounded),
       argumentHint: _text(map, 'argumentHint'),
+      isSkill: map['isSkill'] == true,
+      filePath: _optional(map, 'filePath'),
     );
   }
 

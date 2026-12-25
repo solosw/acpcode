@@ -10,6 +10,7 @@ import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../output_meter.dart';
 import '../plugins/kernel_plugin_manager.dart' show KernelPluginManager;
+import '../plugins/plugin_event_codec.dart' show PluginEventCodec;
 import 'claude_goal.dart';
 import 'claude_numbers.dart';
 import 'claude_sdk_tools.dart';
@@ -2736,9 +2737,44 @@ class ClaudeTranslator {
   static bool _unshownNotice(String content) =>
       content.contains('auto-mode-classifier-billing');
 
+  void _acpTasks(AgentItem agent) {
+    final id = agent.id;
+    if (id == null) return;
+    _tasks[id] = KernelTask(
+      id: id,
+      description: agent.description,
+      kind: KernelTaskKind.agent,
+      status: agent.status,
+      startedAt: agent.startedAt ?? _tasks[id]?.startedAt ?? DateTime.now(),
+      toolUseId: id,
+      background: true,
+      stoppable: false,
+      summary: agent.result ?? agent.activity,
+    );
+    for (final child in agent.children.whereType<AgentItem>()) {
+      _acpTasks(child);
+    }
+  }
+
   void _system(Map<String, Object?> message) {
     final uuid = message['uuid'] as String? ?? '${nextSeq()}';
     switch (message['subtype']) {
+      case 'acp_transcript':
+        final id = _string(message['item_id']);
+        if (id == null) return;
+        if (message['removed'] == true) {
+          emit(ItemRemoved(nextSeq(), id));
+          _tasks.remove(id);
+          _reportTasks();
+          return;
+        }
+        final item = PluginEventCodec.decodeChatItem(message['item']);
+        if (item == null) return;
+        _put(id, item);
+        if (item is AgentItem) {
+          _acpTasks(item);
+          _reportTasks();
+        }
       // A request to the model is out (until its answer starts), or the
       // conversation is being compacted (until the status clears).
       case 'status':
@@ -2966,6 +3002,7 @@ class ClaudeTranslator {
         if (_tasks[taskId] case final task?) {
           _tasks[taskId] = task.copyWith(
             status: _taskStatus(patch['status']) ?? task.status,
+            toolUseId: _string(patch['tool_use_id']),
             background: patch['is_backgrounded'] as bool?,
             stoppable: patch['stoppable'] as bool?,
             description: _string(patch['description']),

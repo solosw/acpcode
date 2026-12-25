@@ -242,6 +242,8 @@ class ClaudeLaunch {
   /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
+    List<String>? directories,
+    List<String>? readable,
     Map<String, String>? env,
     String? skillsDirectory,
     String? settingsPath,
@@ -264,10 +266,10 @@ class ClaudeLaunch {
     pluginId: pluginId,
     settingsPath: settingsPath ?? this.settingsPath,
     promptPath: promptPath ?? this.promptPath,
-    directories: directories,
+    directories: directories ?? this.directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
     folderInstructions: folderInstructions,
-    readable: readable,
+    readable: readable ?? this.readable,
     instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
     approvesAll: approvesAll,

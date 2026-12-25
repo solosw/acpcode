@@ -66,7 +66,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
   final canonicalId = record.id;
   final agentId = canonicalId == KernelPluginManager.genericAcpId
       ? (parseGenericAcpModel(launch.model)?.agentId ??
-            manager.genericAcpAgentId)
+            manager.genericAcpAgentIdForHost(remoteHost))
       : null;
   final isRemote = remoteHost != null && remoteHost.isNotEmpty;
   if (isRemote && processOverride == null) {
@@ -82,6 +82,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
   return PluginClaudeTransport.start(
     launch,
     pluginId: canonicalId,
+    acpAgentId: agentId,
     label: record.manifest.label,
     protocolMode: record.manifest.protocolMode,
     legacyKernelIds: record.manifest.legacyKernelIds,

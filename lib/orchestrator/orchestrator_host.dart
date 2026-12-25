@@ -19,6 +19,7 @@ import '../models/model_display_name.dart'
     show resolveModelOptionLabels, resolvedProviderModelLabel;
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
+import '../remote/remote_location.dart';
 import '../workspace/orchestrator_session_bridge.dart'
     show OrchestratorAgentModels, OrchestratorModelEntry;
 import '../workspace/session_tools.dart';
@@ -38,14 +39,20 @@ abstract final class OrchestratorAgentCatalog {
     KernelPluginManager? pluginManager,
     ModelProviders? modelProviders,
     String? selectedModelId,
+    String? cwd,
   }) {
     final manager = pluginManager ?? KernelPluginManager.current;
     final providers = modelProviders ?? ModelProviders.current;
     final currentSession = workspace?.current?.isOpen == true
         ? workspace!.current!.session
         : null;
+    final currentHost = RemoteLocation.hostOf(
+      currentSession?.kernelContext.cwd ?? '',
+    );
+    final host = cwd == null ? currentHost : RemoteLocation.hostOf(cwd);
     final activeSelected =
-        selectedModelId ?? currentSession?.models?.selected.id;
+        selectedModelId ??
+        (currentHost == host ? currentSession?.models?.selected.id : null);
     final freshDefault = workspace?.newAgentModel;
 
     final byId = <String, _AgentBucket>{};
@@ -72,6 +79,9 @@ abstract final class OrchestratorAgentCatalog {
 
     // 1. Registered workspace kernels (Claude Code + active plugin kernels).
     for (final kernel in workspace?.kernels ?? const <KernelDescriptor>[]) {
+      if (kernel.id == KernelPluginManager.genericAcpId && manager != null) {
+        continue;
+      }
       final isBuiltin = kernel.id == 'claude-code';
       final bucket = bucketFor(
         kernel.id,
@@ -87,6 +97,11 @@ abstract final class OrchestratorAgentCatalog {
             final pluginRef = parsePluginModelRef(opt.id);
             final pluginId =
                 parsePluginGroupId(opt.group?.id) ?? pluginRef?.pluginId;
+            // The visible tab can belong to a different host than the caller.
+            if (pluginId == KernelPluginManager.genericAcpId &&
+                currentHost != host) {
+              continue;
+            }
             final effortSetting = currentSession
                 ?.modelSettings(opt.id)
                 .where((s) => s.kind == KernelChoiceKind.effort)
@@ -169,6 +184,42 @@ abstract final class OrchestratorAgentCatalog {
           source: 'plugin',
           available: probe?.available ?? true,
         );
+        if (record.id == KernelPluginManager.genericAcpId) {
+          final agents = manager.genericAcpAgentsForHost(host);
+          for (final agent in agents) {
+            final models = manager.cachedAcpModelsOf(agent.id, host: host);
+            final efforts = manager.cachedAcpEffortsOf(agent.id, host: host);
+            final defaultId = genericAcpAgentModelId(agent.id);
+            final defaultRef = pluginModelRef(record.id, defaultId);
+            for (final model in <KernelOption?>[
+              if (models.isEmpty ||
+                  activeSelected == defaultRef ||
+                  freshDefault == defaultRef)
+                null,
+              ...models,
+            ]) {
+              final id = model == null
+                  ? defaultId
+                  : genericAcpModelId(agent.id, model.id);
+              final ref = pluginModelRef(record.id, id);
+              final levels = efforts[model?.id] ?? efforts['*'] ?? const [];
+              bucket.addModel(
+                OrchestratorModelEntry(
+                  id: id,
+                  label: model == null
+                      ? agent.label
+                      : agents.length == 1
+                      ? model.label
+                      : '${agent.label} · ${model.label}',
+                  efforts: [for (final level in levels) level.id],
+                  isSelected: activeSelected == ref || activeSelected == id,
+                  isDefaultForNew: freshDefault == ref || freshDefault == id,
+                ),
+              );
+            }
+          }
+          if (agents.isNotEmpty || host != null) continue;
+        }
         final effortsMap = manager.cachedEffortsOf(record.id);
         final wildcardEfforts = effortsMap['*'] ?? const [];
         final cached = manager.cachedModelsOf(record.id);
@@ -305,11 +356,14 @@ class _AgentBucket {
   final List<OrchestratorModelEntry> models = [];
   final Set<String> _seenModelIds = {};
 
-  bool hasModel(String id) => _seenModelIds.contains(id.toLowerCase());
+  String _modelKey(String model) =>
+      id == KernelPluginManager.genericAcpId ? model : model.toLowerCase();
+
+  bool hasModel(String id) => _seenModelIds.contains(_modelKey(id));
 
   void addModel(OrchestratorModelEntry option) {
     if (option.id.isEmpty) return;
-    if (_seenModelIds.add(option.id.toLowerCase())) {
+    if (_seenModelIds.add(_modelKey(option.id))) {
       models.add(option);
     }
   }
@@ -444,6 +498,38 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             o,
       ];
       if (pluginOptions.isNotEmpty) {
+        if (canonicalAgent == KernelPluginManager.genericAcpId &&
+            wanted.isNotEmpty) {
+          // An explicit ACP target must never fall back to another Agent.
+          final target = parseGenericAcpModel(effectiveModel);
+          if (target != null) {
+            final exact = pluginOptions
+                .where(
+                  (o) => parsePluginModelRef(o.id)?.modelId == effectiveModel,
+                )
+                .firstOrNull;
+            if (exact != null || target.modelId != null) return exact;
+            // Model discovery can replace an Agent-only menu entry between
+            // preparing a worker and starting it. Keep the original Agent.
+            return pluginOptions
+                .where(
+                  (o) =>
+                      parseGenericAcpModel(parsePluginModelRef(o.id)?.modelId)
+                          ?.agentId ==
+                      target.agentId,
+                )
+                .firstOrNull;
+          }
+          if (effectiveModel != pluginDefaultModelId) {
+            return pluginOptions.where((o) {
+              final ref = parsePluginModelRef(o.id);
+              return ref?.modelId == effectiveModel ||
+                  parseGenericAcpModel(ref?.modelId)?.modelId ==
+                      effectiveModel ||
+                  o.label.toLowerCase() == wanted;
+            }).singleOrNull;
+          }
+        }
         if (wanted.isNotEmpty) {
           final exactRef = pluginModelRef(
             canonicalAgent,
@@ -519,19 +605,28 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? effort,
   }) {
     final choice = session.models;
-    KernelOption? matched;
-    var modelChanged = false;
-    if (choice != null) {
-      matched = resolveModelSelection(
-        choice.options,
-        agentId: agentId,
-        modelId: modelId,
-        sessionKernelId: session.kernel.id,
+    final matched = resolveModelSelection(
+      choice?.options ?? const [],
+      agentId: agentId,
+      modelId: modelId,
+      sessionKernelId: session.kernel.id,
+    );
+    if (matched == null &&
+        agentId == KernelPluginManager.genericAcpId &&
+        modelId != null &&
+        modelId.isNotEmpty) {
+      throw OrchestratorGateException(
+        code: 'acp_model_unavailable',
+        message:
+            'The requested ACP model "$modelId" is unavailable or ambiguous on this host.',
+        nextAction:
+            'Choose the Agent-specific model ID from the model catalog.',
       );
-      if (matched != null && choice.selected.id != matched.id) {
-        choice.onSelected(matched);
-        modelChanged = true;
-      }
+    }
+    var modelChanged = false;
+    if (choice != null && matched != null && choice.selected.id != matched.id) {
+      choice.onSelected(matched);
+      modelChanged = true;
     }
 
     final wantedEffort = effort?.trim().toLowerCase() ?? '';
@@ -812,6 +907,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       pluginManager: pluginManager,
       modelProviders: modelProviders,
       selectedModelId: selected,
+      cwd: coord?.isOpen == true
+          ? coord!.session.kernelContext.cwd
+          : _runtime?.cwd ?? cwd,
     );
   }
 
@@ -1503,6 +1601,18 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       workerName: member.name,
     );
 
+    try {
+      applyModelSelection(
+        replacement.session,
+        agentId: targetAgent,
+        modelId: targetModel.isNotEmpty ? targetModel : null,
+        effort: targetEffort.isNotEmpty ? targetEffort : null,
+      );
+    } catch (_) {
+      workspace.dropDragAgent(replacement);
+      rethrow;
+    }
+
     final detachedOld = _workerThreads.remove(member.name);
     final oldListener = _workerListeners.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
@@ -1522,12 +1632,6 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     workspace.rename(replacement, member.name);
-    applyModelSelection(
-      replacement.session,
-      agentId: targetAgent,
-      modelId: targetModel.isNotEmpty ? targetModel : null,
-      effort: targetEffort.isNotEmpty ? targetEffort : null,
-    );
     attachWorkerThread(
       member.name,
       replacement,

@@ -714,7 +714,7 @@ void main() {
         .listen(ended.add);
     addTearDown(sub.cancel);
 
-    // Turn 1: total_tokens only, no cost -> shown in TurnEnded, omitted from ledger.
+    // A total without a breakdown is recorded as unclassified usage.
     kernel.send(const KernelTurn(id: 't1', text: 'hi'));
     await pumpEventQueue();
     transport.emit({
@@ -767,10 +767,13 @@ void main() {
     expect(ended[1].usage?.costUsd, closeTo(0.02, 1e-12));
 
     final calls = await ledger.ofSession('sess-tot');
-    expect(calls, hasLength(1));
-    expect(calls.single.input, 0);
-    expect(calls.single.output, 0);
-    expect(calls.single.total, 0);
-    expect(calls.single.costUsd, closeTo(0.02, 1e-12));
+    expect(calls.map((c) => c.unclassifiedTokens), [1234, 2500]);
+    expect(calls.map((c) => c.total), [1234, 2500]);
+    for (final call in calls) {
+      expect(call.input, 0);
+      expect(call.output, 0);
+    }
+    expect(calls.first.costUsd, isNull);
+    expect(calls.last.costUsd, closeTo(0.02, 1e-12));
   });
 }

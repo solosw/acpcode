@@ -119,6 +119,16 @@ Future<ClaudeCodeTransport> _startRemotePlugin(
     }
   }
 
+  // Generic ACP runs alongside its Agent so ACP filesystem and terminal
+  // requests use the project's actual host, including the Agent's own tools.
+  if (pluginId == KernelPluginManager.genericAcpId) {
+    return startPluginTransport(
+      pluginId,
+      launch.copyWith(skillsDirectory: skillsRoot),
+      remoteHost: host,
+    );
+  }
+
   final sessionId = launch.resume ?? newUuid();
   final scratchDir = await _remoteWorkspaceScratchDir(host, remoteCwd);
   final store = await RemoteSessionStore.open(

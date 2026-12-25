@@ -47,6 +47,7 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
   final _command = TextEditingController();
   final _arguments = TextEditingController(text: '[]');
   final _environment = TextEditingController();
+  final _skills = TextEditingController();
   final _rules = TextEditingController();
   late AcpAgentConfig _config =
       widget.agent ?? const AcpAgentConfig(id: '', label: '', command: '');
@@ -74,6 +75,7 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
     _command.text = agent?.command ?? '';
     _arguments.text = jsonEncode(agent?.arguments ?? const []);
     _environment.text = formatEnvironment(agent?.environment ?? const {});
+    _skills.text = agent?.skillsDirectory ?? '';
     _rules.text = agent?.rulesDirectory ?? '';
   }
 
@@ -97,6 +99,7 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
       _command,
       _arguments,
       _environment,
+      _skills,
       _rules,
     ]) {
       controller.dispose();
@@ -149,6 +152,7 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
       throw FormatException(l10n.agentsInvalidEnvironment);
     }
     final command = _command.text.trim();
+    final skills = _skills.text.trim();
     final rules = _rules.text.trim();
     final previous = _drafts[host];
     final environment =
@@ -157,7 +161,10 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
         ? previous?.environment ?? const <String, String>{}
         : parseEnvironment(_environment.text);
     final hasOptions =
-        arguments.isNotEmpty || environment.isNotEmpty || rules.isNotEmpty;
+        arguments.isNotEmpty ||
+        environment.isNotEmpty ||
+        skills.isNotEmpty ||
+        rules.isNotEmpty;
     if (command.isEmpty && hasOptions && _config.registry == null) {
       throw FormatException(l10n.agentsRequired);
     }
@@ -172,7 +179,7 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
       arguments: arguments,
       environment: environment,
       rulesDirectory: rules,
-      skillsDirectory: previous?.skillsDirectory ?? '',
+      skillsDirectory: skills,
     );
   }
 
@@ -433,6 +440,11 @@ class _AgentEditDialogState extends State<AgentEditDialog> {
                                   style: SettingsText.heading,
                                 ),
                                 const SizedBox(height: 6),
+                                _directory(
+                                  l10n.agentsSkills,
+                                  _skills,
+                                  'agent-skills',
+                                ),
                                 Text(
                                   l10n.agentsFolderHint,
                                   style: SettingsText.description,

@@ -699,10 +699,24 @@ void main() {
         CommandStatus.succeeded,
       );
       expect(await request('stop_task', 'terminal:1'), {'stopped': false});
+      // ACP creates the terminal before its tool_call update identifies it.
+      report([
+        {
+          ...running,
+          'id': 'terminal:2',
+          'toolUseId': 'acp_terminal_item_terminal:2',
+          'stoppable': false,
+        },
+      ]);
       report([
         {...running, 'id': 'terminal:2', 'stoppable': false},
       ]);
       await pumpEventQueue();
+      expect(events('task_started'), hasLength(2));
+      expect(
+        translated.whereType<TasksReported>().last.tasks.last.toolUseId,
+        start['tool_use_id'],
+      );
       expect(await request('stop_task', 'terminal:2'), {'stopped': false});
       report([
         {...running, 'id': 'terminal:2', 'status': 'failed'},

@@ -521,6 +521,44 @@ void main() {
       },
     );
 
+    test('unavailable ACP replacement keeps the live worker running', () async {
+      setupWorkspace();
+      final thread = workspace.startAgent(
+        workspace.projectAt('/repo'),
+        hideFromSidebar: true,
+      );
+      thread.session.send(const ComposerMessage(text: 'start'));
+      final worker = spawnedKernels.last;
+      await runtime.recordSpawn(
+        name: '后端',
+        sessionId: worker.sessionId!,
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Implement service',
+      );
+      host.attachWorkerThread('后端', thread);
+      final head = runtime.snapshot.head;
+      await expectLater(
+        runtime.switchMemberModel(
+          nameOrSession: '后端',
+          agent: 'generic-acp',
+          model: 'unavailable',
+          reason: 'manual switch',
+        ),
+        throwsA(
+          isA<OrchestratorGateException>().having(
+            (e) => e.code,
+            'code',
+            'acp_model_unavailable',
+          ),
+        ),
+      );
+      expect(runtime.snapshot.head, head);
+      expect(host.threadForMember('后端'), same(thread));
+      expect(thread.session.isStreaming, isTrue);
+      expect(worker.cancelCalls, 0);
+    });
+
     test('in-place model switch preserves session; cross-kernel switch and 429 trigger replacement handover', () async {
       setupWorkspace();
       final project = workspace.projectAt('/repo');

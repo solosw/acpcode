@@ -329,19 +329,26 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
 
   String? get _cwd => _session.kernelContext.cwd ?? _session.root;
 
+  String? _pluginHost(String id) => id == KernelPluginManager.genericAcpId
+      ? RemoteLocation.hostOf(_cwd ?? '')
+      : null;
+
   void _maybeRefreshPlugin(String railId) {
     if (railId == _builtinRailId) return;
     final manager = KernelPluginManager.current;
+    final host = _pluginHost(railId);
     if (manager == null ||
-        manager.hasLoadedModels(railId) ||
-        manager.isLoadingModels(railId)) {
+        manager.hasLoadedModels(railId, host: host) ||
+        manager.isLoadingModels(railId, host: host)) {
       return;
     }
     final cwd = _cwd;
     unawaited(
       manager.refreshPluginModels(
         railId,
-        cwd: cwd != null && RemoteLocation.isRemote(cwd) ? null : cwd,
+        cwd: host == null && cwd != null && RemoteLocation.isRemote(cwd)
+            ? null
+            : cwd,
       ),
     );
   }
@@ -636,7 +643,8 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
     String pluginId,
   ) {
     if (manager == null) return null;
-    if (manager.isLoadingModels(pluginId)) {
+    final host = _pluginHost(pluginId);
+    if (manager.isLoadingModels(pluginId, host: host)) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),
         child: Row(
@@ -661,7 +669,7 @@ class _SessionModelPickerState extends State<SessionModelPicker> {
         ),
       );
     }
-    if (manager.modelLoadError(pluginId) case final error?
+    if (manager.modelLoadError(pluginId, host: host) case final error?
         when error.isNotEmpty) {
       return Padding(
         padding: const EdgeInsets.fromLTRB(12, 6, 12, 4),

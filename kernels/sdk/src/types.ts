@@ -121,6 +121,8 @@ export interface ModelSettingState {
 
 export interface KernelCommand {
   name: string;
+  isSkill?: boolean;
+  filePath?: string;
   description?: string;
   icon?: string;
   argumentHint?: string;
@@ -848,6 +850,8 @@ export interface ForeignBriefCommand {
 
 export interface ForeignBrief {
   systemPrompt?: string;
+  coreOverride?: string;
+  coreAppend?: string;
   instructions?: string;
   ownPrompt?: boolean;
   appendedSystemPrompt?: string;
@@ -1155,6 +1159,8 @@ export interface KernelHostContext {
     args: string[];
     env?: Record<string, string | undefined>;
     cwd?: string;
+    skillsDirectory?: string;
+    rulesDirectory?: string;
   }>;
   beforeEdit(instanceId: string, path: string): Promise<void>;
   afterEdit(instanceId: string, path: string): Promise<void>;

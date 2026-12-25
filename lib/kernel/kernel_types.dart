@@ -603,6 +603,7 @@ class KernelTask {
 
   KernelTask copyWith({
     CommandStatus? status,
+    String? toolUseId,
     String? summary,
     bool? background,
     bool? stoppable,
@@ -614,7 +615,7 @@ class KernelTask {
     kind: kind,
     status: status ?? this.status,
     startedAt: startedAt,
-    toolUseId: toolUseId,
+    toolUseId: toolUseId ?? this.toolUseId,
     background: background ?? this.background,
     stoppable: stoppable ?? this.stoppable,
     summary: summary ?? this.summary,

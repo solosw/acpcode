@@ -912,6 +912,32 @@ void main() {
     },
   );
 
+  testWidgets('Generic ACP refreshes and checks status on the project host', (
+    tester,
+  ) async {
+    const id = KernelPluginManager.genericAcpId;
+    const group = KernelOptionGroup('plugin:generic-acp', 'Generic ACP');
+    final manager = _FakePluginManager([
+      _pluginRecord(id, 'Generic ACP', supportsRemote: true),
+    ]);
+    KernelPluginManager.current = manager;
+    await _pumpPicker(
+      tester,
+      cwd: 'ssh://dev/repo',
+      options: [
+        _builtin('opus', 'Opus'),
+        _pluginOpt(id, 'agent:remote', 'Remote Agent', group),
+      ],
+    );
+    await tester.tap(find.byType(SessionModelPicker));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Generic ACP'));
+    await tester.pumpAndSettle();
+    expect(manager.refreshCalls, [(pluginId: id, cwd: 'ssh://dev/repo')]);
+    expect(manager.seenHosts, isNotEmpty);
+    expect(manager.seenHosts, everyElement('dev'));
+  });
+
   testWidgets(
     'uses localized plugin label in left rail and closed pill without repeating a pane title',
     (tester) async {

@@ -5,7 +5,7 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:bao_agent/bao_agent.dart' show ForeignBrief, McpBridge;
+import 'package:bao_agent/bao_agent.dart' show ForeignBrief, McpBridge, newUuid;
 import 'package:bao_remote/client.dart'
     show RemoteClient, RemoteException, RemotePluginProcess, RpcError;
 import 'package:bao_remote/files.dart' show IdeFileExistsException;
@@ -28,6 +28,7 @@ import '../platform/data_dir.dart' show DataDirectory;
 import 'remote_location.dart';
 import 'remote_oauth_bridge.dart';
 import 'remote_proxy.dart';
+import 'remote_session_store.dart';
 import 'ssh_host.dart';
 
 /// [PluginTransportChannel] wrapping a [RemotePluginProcess] over
@@ -1336,12 +1337,41 @@ class RemotePluginHost implements RemotePluginBridge {
     if (record == null) return null;
     final canonicalId = record.id;
     final cwd = RemoteLocation.pathOf(launch.cwd);
-    final effectiveLaunch = cwd == launch.cwd
-        ? launch
-        : launch.copyWith(cwd: cwd);
+    var effectiveLaunch = cwd == launch.cwd ? launch : launch.copyWith(cwd: cwd);
+    RemoteSessionStore? store;
+    String? agentId;
+    if (canonicalId == KernelPluginManager.genericAcpId) {
+      if (RemoteLocation.isRemote(launch.cwd) &&
+          RemoteLocation.hostOf(launch.cwd) != hostName) {
+        throw const ClaudeUnavailable(
+          'The ACP Agent must run on the workspace host.',
+        );
+      }
+      agentId =
+          parseGenericAcpModel(launch.model)?.agentId ??
+          manager.genericAcpAgentIdForHost(hostName);
+      List<String> onHost(List<String> paths) => [
+        for (final path in paths)
+          if (!RemoteLocation.isRemote(path) ||
+              RemoteLocation.hostOf(path) == hostName)
+            RemoteLocation.pathOf(path),
+      ];
+      effectiveLaunch = launch.copyWith(
+        cwd: cwd,
+        directories: onHost(launch.directories),
+        readable: onHost(launch.readable),
+      );
+      store = await RemoteSessionStore.open(
+        client: await _hosts[hostName].ready,
+        remoteCwd: cwd,
+        sessionId: launch.resume ?? newUuid(),
+        persist: launch.persist,
+      );
+    }
     final sessionBridge = createSessionBridge(
       hostName,
       launch,
+      sessionId: store?.sessionId,
       briefLaunch: effectiveLaunch,
       forwardMcpLoopback: false,
     );
@@ -1351,6 +1381,9 @@ class RemotePluginHost implements RemotePluginBridge {
       transport = await PluginClaudeTransport.start(
         effectiveLaunch,
         pluginId: canonicalId,
+        acpAgentId: agentId,
+        store: store,
+        flushStore: store?.flush,
         label: record.manifest.label,
         protocolMode: record.manifest.protocolMode,
         legacyKernelIds: record.manifest.legacyKernelIds,
@@ -1381,6 +1414,7 @@ class RemotePluginHost implements RemotePluginBridge {
                 contexts: contexts,
                 fast: fast,
                 host: hostName,
+                agentId: agentId,
               );
             },
       );

@@ -9,6 +9,6 @@ export default createAcpKernel({
     }
     return ctx.resolveAcpLaunch(cwd, instanceId);
   },
-  capabilities: ["model", "mode", "permission", "commands", "context", "usage", "watchEdits", "images", "catalog", "mcp", "remote"],
+  capabilities: ["model", "mode", "effort", "permission", "commands", "context", "usage", "watchEdits", "backgroundTasks", "subagents", "loadHistory", "images", "catalog", "mcp", "remote"],
   initClientInfo: { name: "baocode-generic-acp", version: "0.1.0" },
 });

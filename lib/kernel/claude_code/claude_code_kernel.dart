@@ -47,6 +47,7 @@ import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../plugins/kernel_plugin_manager.dart';
+import '../plugins/plugin_event_codec.dart' show PluginEventCodec;
 import '../plugins/plugin_icon.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
@@ -204,7 +205,10 @@ class ClaudeCodeKernel
     }
     _sessionId = _context.resume?.id;
     final settings = _context.settings;
-    _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
+    if (parsePluginModelRef(settings[KernelChoiceKind.model.name])?.pluginId !=
+        KernelPluginManager.genericAcpId) {
+      _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
+    }
     _approval = _pick(
       settings[KernelChoiceKind.permission.name],
       _approvals,
@@ -214,6 +218,11 @@ class ClaudeCodeKernel
       settings[KernelChoiceKind.model.name],
     );
     _effort = settings[KernelChoiceKind.effort.name];
+    if (_effort != null &&
+        parsePluginModelRef(_pickedModel)?.pluginId ==
+            KernelPluginManager.genericAcpId) {
+      _pickedEfforts[_pickedModel!] = _effort!;
+    }
     final rawContext = settings[KernelChoiceKind.context.name];
     _window = switch (parseTokens(rawContext ?? '')) {
       final tokens? when tokens > 0 => tokens,
@@ -1210,6 +1219,10 @@ class ClaudeCodeKernel
           // The app's own, in the agent's replies (ReplySuggestions): none
           // of the CLI's, each a request of its own.
           'promptSuggestions': false,
+          if (plugin?.record.id == KernelPluginManager.genericAcpId &&
+              _context.resume == null &&
+              _providerKeyOf(_context.settings['model']) == _launchedProvider)
+            'acpMode': ?_context.settings['mode'],
           if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
           if (_editWatch != null || SessionTools.orchestratorBridge != null)
             'hooks': _editHooks,
@@ -1327,6 +1340,9 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _acpModes = const [];
+    _acpMode = null;
+    _activeAcpEfforts = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
     _cliWorking = false;
@@ -1338,7 +1354,11 @@ class ClaudeCodeKernel
   void _whenReady(void Function(ClaudeCodeTransport transport) write) {
     _writes = _writes
         .then((_) => _ensureStarted())
-        .then((_) {
+        .then((_) async {
+          // Enqueue selections at the ACP bridge before its next prompt.
+          if (_launched?.pluginId == KernelPluginManager.genericAcpId) {
+            await _changes;
+          }
           if (_transport case final transport?) write(transport);
         })
         .catchError((Object error) {
@@ -1494,7 +1514,9 @@ class ClaudeCodeKernel
   @override
   void send(KernelTurn sent) {
     if (_sent.containsKey(sent.id)) return;
-    if (_work == 'plan' && _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
+    if (!_onGenericAcp &&
+        _work == 'plan' &&
+        _swarmSlashPattern.hasMatch(sent.text.trimLeft())) {
       startBuilding();
     }
     var turn = sent;
@@ -1562,7 +1584,7 @@ class ClaudeCodeKernel
     }
     emit(ItemUpserted(nextSeq, turn.id, _sentItem(turn, queued: busy)));
     // Taken now, as the message was sent.
-    final ask = _work == 'ask';
+    final ask = !_onGenericAcp && _work == 'ask';
     if (hold) {
       _held[turn.id] = ask;
     } else {
@@ -2554,7 +2576,9 @@ class ClaudeCodeKernel
         ];
         interaction = QuestionRequest(
           id: requestId,
-          title: 'Claude has a question',
+          title:
+              _clean(request['display_name'] as String?) ??
+              'Claude has a question',
           questions: [
             for (final q in raw)
               if (q is Map)
@@ -2562,6 +2586,7 @@ class ClaudeCodeKernel
                   prompt: '${q['question']}',
                   header: '${q['header'] ?? ''}',
                   allowMultiple: q['multiSelect'] == true,
+                  allowOther: q['allowOther'] != false,
                   options: [
                     for (final option in q['options'] as List? ?? const [])
                       if (option is Map)
@@ -2839,6 +2864,44 @@ class ClaudeCodeKernel
             );
           }
         }
+      case 'system' when message['subtype'] == 'acp_model_settings_changed':
+        if (!_onGenericAcp || _providerKey != _launchedProvider) return;
+        final ref = parsePluginModelRef(_model)!;
+        final agent = parseGenericAcpModel(ref.modelId)?.agentId;
+        final raw = message['model'] as String?;
+        if (agent != null) {
+          _model = pluginModelRef(
+            ref.pluginId,
+            raw == null
+                ? genericAcpAgentModelId(agent)
+                : genericAcpModelId(agent, raw),
+          );
+        }
+        final current = _model!;
+        _activeAcpEfforts = (
+          current,
+          [
+            for (final option in message['options'] as List? ?? const [])
+              ?PluginEventCodec.decodeOption(
+                option,
+                defaultIcon: Icons.speed_rounded,
+              ),
+          ],
+        );
+        if (message['effort'] case final String level) {
+          _pickedEfforts[current] = level;
+        } else {
+          _pickedEfforts.remove(current);
+        }
+        emitInfoChanged();
+      case 'system' when message['subtype'] == 'acp_modes_changed':
+        if (_launched?.pluginId != KernelPluginManager.genericAcpId) return;
+        _acpModes = [
+          for (final raw in message['options'] as List? ?? const [])
+            ?PluginEventCodec.decodeOption(raw, defaultIcon: Icons.tune_rounded),
+        ];
+        _acpMode = message['selected'] as String?;
+        emitInfoChanged();
       case 'system' when message['subtype'] == 'commands_changed':
         _catalog = _catalog.copyWith(
           commands: _commandsFrom(message['commands']),
@@ -4558,6 +4621,10 @@ class ClaudeCodeKernel
               ? Icons.keyboard_command_key_rounded
               : Icons.auto_awesome_outlined,
           argumentHint: '${command['argumentHint'] ?? ''}',
+          isSkill: command['isSkill'] == true,
+          filePath: command['filePath'] is String
+              ? command['filePath'] as String
+              : null,
         ),
   ];
 
@@ -4818,12 +4885,15 @@ class ClaudeCodeKernel
     final first = manager.enabledPlugins.where(_pluginOffered).firstOrNull;
     if (first == null) return null;
     if (first.id == KernelPluginManager.genericAcpId) {
-      final agentId = manager.genericAcpAgentId;
+      final agentId = manager.genericAcpAgentIdForHost(_remoteHost);
       if (agentId != null) {
         return pluginModelRef(first.id, genericAcpAgentModelId(agentId));
       }
     }
-    final cached = manager.cachedModelsOf(first.id);
+    final cached = manager.cachedModelsOf(
+      first.id,
+      host: first.id == KernelPluginManager.genericAcpId ? _remoteHost : null,
+    );
     return cached.isEmpty
         ? pluginModelRef(first.id)
         : pluginModelRef(first.id, cached.first.id);
@@ -4833,8 +4903,30 @@ class ClaudeCodeKernel
       KernelPluginManager.current?.installedById(pluginId)?.manifest.label ??
       pluginId;
 
+  // Two live sessions of one Agent may be on different models. A probe or
+  // another session's cache update must not change this session's choices.
+  (String, List<KernelOption>)? _activeAcpEfforts;
+
   List<KernelOption> _pluginEffortOptions(String pluginId, String modelId) {
-    final efforts = KernelPluginManager.current?.cachedEffortsOf(pluginId);
+    final manager = KernelPluginManager.current;
+    if (pluginId == KernelPluginManager.genericAcpId) {
+      if (_activeAcpEfforts case (final ref, final options)
+          when ref == pluginModelRef(pluginId, modelId)) {
+        return options;
+      }
+      final target = parseGenericAcpModel(modelId);
+      if (target != null && manager != null) {
+        final efforts = manager.cachedAcpEffortsOf(
+          target.agentId,
+          host: _remoteHost,
+        );
+        return efforts[target.modelId] ?? efforts['*'] ?? const [];
+      }
+    }
+    final efforts = manager?.cachedEffortsOf(
+      pluginId,
+      host: pluginId == KernelPluginManager.genericAcpId ? _remoteHost : null,
+    );
     if (efforts == null || efforts.isEmpty) return const [];
     return efforts[modelId] ?? efforts['*'] ?? const [];
   }
@@ -4842,7 +4934,9 @@ class ClaudeCodeKernel
   String? _pluginEffortFor(String pluginId, String modelId) {
     final options = _pluginEffortOptions(pluginId, modelId);
     if (options.isEmpty) return null;
-    final level = _pickedEfforts[pluginModelRef(pluginId, modelId)] ?? _effort;
+    final level =
+        _pickedEfforts[pluginModelRef(pluginId, modelId)] ??
+        (pluginId == KernelPluginManager.genericAcpId ? null : _effort);
     if (level != null && options.any((o) => o.id == level)) return level;
     return null;
   }
@@ -5024,7 +5118,10 @@ class ClaudeCodeKernel
     final sameProvider = _providerKeyOf(id) == _onProvider;
     if (targetPlugin != null) {
       final recalled = _pickedEfforts[id];
-      if (recalled != null) _effort = recalled;
+      if (recalled != null &&
+          targetPlugin.record.id != KernelPluginManager.genericAcpId) {
+        _effort = recalled;
+      }
       final nextEffort = _pluginEffortFor(
         targetPlugin.record.id,
         targetPlugin.modelId,
@@ -5371,17 +5468,16 @@ class ClaudeCodeKernel
       var sawSelected = false;
       final acpAgents = manager.acpAgents;
       if (plugin.id == KernelPluginManager.genericAcpId && acpAgents != null) {
-        final agents = [
-          for (final agent in acpAgents.agents)
-            if (agent.command.trim().isNotEmpty || agent.registry != null)
-              agent,
-        ];
+        final agents = manager.genericAcpAgentsForHost(_remoteHost);
         if (agents.isNotEmpty) {
           final selected = selectedRef?.pluginId == plugin.id
               ? parseGenericAcpModel(selectedRef?.modelId)
               : null;
           for (final agent in agents) {
-            final cached = manager.cachedAcpModelsOf(agent.id);
+            final cached = manager.cachedAcpModelsOf(
+              agent.id,
+              host: _remoteHost,
+            );
             final agentRef = pluginModelRef(
               plugin.id,
               genericAcpAgentModelId(agent.id),
@@ -5436,7 +5532,10 @@ class ClaudeCodeKernel
           continue;
         }
       }
-      final cached = manager.cachedModelsOf(plugin.id);
+      final cached = manager.cachedModelsOf(
+        plugin.id,
+        host: plugin.id == KernelPluginManager.genericAcpId ? _remoteHost : null,
+      );
       if (cached.isEmpty) {
         final ref = pluginModelRef(plugin.id);
         if (selectedRef?.pluginId == plugin.id &&
@@ -5732,7 +5831,7 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => !_onGenericAcp && _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
@@ -5818,11 +5917,35 @@ class ClaudeCodeKernel
     ]);
   }
 
+  // ACP mode ids are opaque. Even "ask" and "plan" are independent of
+  // Claude's prompt annotations and the host's approval setting.
+  bool get _onGenericAcp =>
+      parsePluginModelRef(_model)?.pluginId == KernelPluginManager.genericAcpId;
+  List<KernelOption> _acpModes = const [];
+  String? _acpMode;
+
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => _works,
-    selected: () => _work,
+    options: () => !_onGenericAcp
+        ? _works
+        : _providerKey == _launchedProvider
+        ? _acpModes
+        : const [],
+    selected: () => !_onGenericAcp
+        ? _work
+        : _providerKey == _launchedProvider
+        ? _acpMode
+        : null,
     select: (id) {
+      if (_onGenericAcp) {
+        if (_providerKey == _launchedProvider &&
+            _acpModes.any((option) => option.id == id)) {
+          _change([
+            ('set_acp_mode', {'mode': id}),
+          ]);
+        }
+        return;
+      }
       _work = id;
       _applyMode();
     },
@@ -5877,11 +6000,7 @@ class ClaudeCodeKernel
     selectedFor: (model) {
       if (model == this.model.selected) return effort.selected;
       if (parsePluginModelRef(model) case final ref?) {
-        final options = _pluginEffortOptions(ref.pluginId, ref.modelId);
-        final level = _pickedEfforts[model] ?? _effort;
-        return level != null && options.any((o) => o.id == level)
-            ? level
-            : null;
+        return _pluginEffortFor(ref.pluginId, ref.modelId);
       }
       final level = _pickedEfforts[model] ?? _effort;
       if (_providers.resolve(model) case (_, final info)) {
@@ -5890,10 +6009,18 @@ class ClaudeCodeKernel
       return _effortLevelsOf(model).contains(level) ? level : null;
     },
     select: (model, id) {
+      final plugin = parsePluginModelRef(model);
+      if (plugin != null &&
+          plugin.pluginId == KernelPluginManager.genericAcpId &&
+          !effort.optionsFor(model).any((o) => o.id == id)) {
+        return;
+      }
       if (model != this.model.selected) _keepModelSettings();
       _pickedEfforts[model] = id;
-      if (parsePluginModelRef(model) != null) {
-        _effort = _appliedEffort = id;
+      if (plugin != null) {
+        if (plugin.pluginId != KernelPluginManager.genericAcpId) {
+          _effort = _appliedEffort = id;
+        }
         if (model != _model || _providerKeyOf(model) != _launchedProvider) {
           _selectModel(model, keep: false);
           return;

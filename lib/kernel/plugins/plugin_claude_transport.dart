@@ -22,13 +22,15 @@ import 'package:bao_remote/acp.dart'
         handoffReminder,
         handoffTranscript;
 import 'package:bao_remote/local.dart'
-    show ClaudeEnvironment, SessionIndexStore;
+    show ClaudeEnvironment, SessionIndex, SessionIndexStore;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
+import '../../link/chat_codec.dart' show ChatCodec;
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_translator.dart' show ClaudeTranslator;
 import '../claude_code/claude_code_transport.dart';
+import '../claude_code/claude_core_setting.dart' show CoreSystemPrompt;
 import '../claude_code/claude_storage_io.dart' show ClaudeStorage;
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -271,8 +273,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   PluginClaudeTransport._({
     required this.launch,
     required this.pluginId,
+    required this._acpAgentId,
     required this.label,
     required this._store,
+    this._flushStore,
     this._pendingStoreFile,
     ({String? remoteSessionId, String? syncedUuid})? initialSync,
     required this._createKernel,
@@ -357,6 +361,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   static Future<PluginClaudeTransport> start(
     ClaudeLaunch launch, {
     required String pluginId,
+    String? acpAgentId,
     required String label,
     required PluginKernelFactory createKernel,
     String protocolMode = KernelPluginManifest.defaultProtocolMode,
@@ -364,6 +369,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     String? handoffDir,
     PluginModelsCallback? onModelsChanged,
     SessionStore? store,
+    Future<void> Function()? flushStore,
     ForeignBrief? brief,
     Future<Map<String, Object?>?> Function()? briefLoader,
     Future<List<Map<String, Object?>>> Function()? mcpServersLoader,
@@ -377,6 +383,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     if (store == null && !isRemote && !Directory(launch.cwd).existsSync()) {
       throw ClaudeFolderGone(launch.cwd);
     }
+    final agentId = pluginId == KernelPluginManager.genericAcpId
+        ? parseGenericAcpModel(launch.model)?.agentId ?? acpAgentId
+        : null;
     final SessionStore resolvedStore;
     String? pendingStoreFile;
     ({String? remoteSessionId, String? syncedUuid})? initialSync;
@@ -391,6 +400,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       final opened = await _openStoreLazy(
         launch,
         pluginId: pluginId,
+        agentId: agentId,
         legacyKernelIds: legacyKernelIds,
         environment: environment,
       );
@@ -401,8 +411,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return PluginClaudeTransport._(
       launch: launch,
       pluginId: pluginId,
+      acpAgentId: agentId,
       label: label,
       store: resolvedStore,
+      flushStore: flushStore ?? remoteWorkspace?.flushStore,
       pendingStoreFile: pendingStoreFile,
       initialSync: initialSync,
       createKernel: createKernel,
@@ -436,6 +448,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   _openStoreLazy(
     ClaudeLaunch launch, {
     required String pluginId,
+    required String? agentId,
     required List<String> legacyKernelIds,
     Map<String, String>? environment,
   }) async {
@@ -460,6 +473,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       () => _readLatestSyncMarker(
         file,
         pluginId: pluginId,
+        agentId: agentId,
         legacyKernelIds: legacyIds,
         indexDir: indexDir,
       ),
@@ -474,6 +488,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   final List<String> legacyKernelIds;
   final bool isRemote;
   final RemoteWorkspaceConfig? _remoteWorkspace;
+  final Future<void> Function()? _flushStore;
   McpHandler? _remoteMcpHandler;
   SessionStore _store;
   String? _pendingStoreFile;
@@ -525,10 +540,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   bool get _acceptsLegacyAgySession =>
       pluginId == 'antigravity' || legacyKernelIds.contains('antigravity-acp');
 
-  String? get _acpAgentId {
-    if (pluginId != KernelPluginManager.genericAcpId) return null;
-    return parseGenericAcpModel(launch.model)?.agentId;
-  }
+  final String? _acpAgentId;
 
   bool _matchesKernelId(Object? id, Object? agentId) {
     if (id != pluginId && (id is! String || !legacyKernelIds.contains(id))) {
@@ -593,6 +605,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   List<String> _sdkServers;
   AgentKernel? _plugin;
   String? _reportedCommands;
+  String? _reportedAcpModes;
+  String? _reportedAcpModelSettings;
+  String? _initialAcpMode;
   final _backgroundCommands = <String, ({KernelTask task, String? toolId})>{};
   final _stoppingCommands = <String>{};
   String? _backgroundSession;
@@ -733,7 +748,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         if (_isClaudeStream) {
           _enqueueRawUserMessage(message);
         } else {
-          _queue.add(message);
+          if (pluginId == KernelPluginManager.genericAcpId &&
+              message['priority'] == 'now') {
+            _queue.insert(0, message);
+            if (_turn != null) _interrupt();
+          } else {
+            _queue.add(message);
+          }
           _next();
         }
     }
@@ -788,8 +809,14 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         // Event plugins can publish their first command list in session/create.
         // Subscribe before a user turn, without starting a model request.
         try {
+          if (pluginId == KernelPluginManager.genericAcpId) {
+            _initialAcpMode = request['acpMode'] as String?;
+          }
           final plugin = _ensurePlugin();
-          if (plugin is PluginKernel &&
+          if (pluginId == KernelPluginManager.genericAcpId) {
+            // Modes are session-specific and arrive only on ACP new/load.
+            plugin.prepare();
+          } else if (plugin is PluginKernel &&
               _hasCapability(plugin, KernelCapability.commands)) {
             unawaited(plugin.ensureCreated());
           }
@@ -803,6 +830,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'commands': commands,
           'models': const <Object?>[],
           'current_permission_mode': _mode,
+          if (pluginId == KernelPluginManager.genericAcpId)
+            'capabilities': ['interrupt_spares_background_v1'],
         });
       case 'interrupt':
         _respond(id);
@@ -851,12 +880,28 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
                   ? raw
                   : null);
         if (target == null || target.agentId == _acpAgentId) {
+          if (pluginId == KernelPluginManager.genericAcpId && model != _model) {
+            _effort = null;
+          }
           _model = model;
           final plugin = _plugin;
           if (plugin case final SelectsModel s
               when model != null &&
                   _hasCapability(plugin, KernelCapability.model)) {
             s.model.select(model);
+          }
+        }
+        _respond(id);
+      case 'set_acp_mode':
+        final value = request['mode'];
+        final plugin = _plugin;
+        if (pluginId == KernelPluginManager.genericAcpId &&
+            plugin is SelectsMode &&
+            value is String) {
+          final source = (plugin as SelectsMode).mode;
+          if (source.options.any((option) => option.id == value)) {
+            source.select(value);
+            _reportAcpModes(source);
           }
         }
         _respond(id);
@@ -1003,6 +1048,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'name': cmd.name,
           'description': cmd.description,
           if (cmd.argumentHint.isNotEmpty) 'argumentHint': cmd.argumentHint,
+          if (cmd.isSkill) 'isSkill': true,
+          'filePath': ?cmd.filePath,
         },
     ];
   }
@@ -1177,6 +1224,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final turn = _turn;
     if (turn != null) {
       final wasCancelled = turn.cancelled;
+      if (wasCancelled && pluginId == KernelPluginManager.genericAcpId) return;
       turn.cancelled = true;
       if (!wasCancelled && !turn.done.isCompleted) {
         turn.cancelTimer?.cancel();
@@ -1332,6 +1380,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
 
     _closeOpen(stopReason: 'end_turn');
+    _flushAcpSnapshots();
     _flushPendingRemoteCalls();
     _cancelAllInteractions();
     final interrupted = turn.cancelled || (ended?.interrupted ?? false);
@@ -1577,7 +1626,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             cwd: launch.cwd,
           );
     final settings = <String, String>{
-      ...?_acpAgentId == null ? null : {'acpAgentId': _acpAgentId!},
+      'acpAgentId': ?_acpAgentId,
+      if (resume == null) 'mode': ?_initialAcpMode,
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,
@@ -1621,6 +1671,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         ..onStream = _isClaudeStream ? _handleStreamMessage : null;
     }
     _plugin = plugin;
+    _reportedAcpModes = null;
+    _reportedAcpModelSettings = null;
     _appliedPermissionForMode = null;
     _pluginSub = plugin.events.listen(_handlePluginEvent);
     _onPluginInfoChanged();
@@ -1674,6 +1726,29 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
   }
 
+  static List<Map<String, Object?>> _acpOptions(List<KernelOption> options) => [
+    for (final option in options)
+      {
+        'id': option.id,
+        'label': option.label,
+        'description': option.description,
+        if (option.caution) 'caution': true,
+        if (option.group case final group?)
+          'group': {'id': group.id, 'label': group.label},
+      },
+  ];
+
+  void _reportAcpModes(KernelChoiceSource source) {
+    final modes = {
+      'selected': source.selected,
+      'options': _acpOptions(source.options),
+    };
+    final encoded = jsonEncode(modes);
+    if (_reportedAcpModes == encoded) return;
+    _reportedAcpModes = encoded;
+    _emit({'type': 'system', 'subtype': 'acp_modes_changed', ...modes});
+  }
+
   void _onPluginInfoChanged() {
     final plugin = _plugin;
     if (plugin == null || _closed) return;
@@ -1681,6 +1756,9 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         (plugin.sessionId != _backgroundSession ||
             !_hasCapability(plugin, KernelCapability.backgroundTasks))) {
       _clearBackgroundCommands();
+    }
+    if (pluginId == KernelPluginManager.genericAcpId && plugin is SelectsMode) {
+      _reportAcpModes((plugin as SelectsMode).mode);
     }
     if (!_isClaudeStream && _reportedCommands != null) {
       final commands = _serializedCommands();
@@ -1720,8 +1798,34 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       if (models.isNotEmpty ||
           efforts.isNotEmpty ||
           contexts.isNotEmpty ||
-          fast.isNotEmpty) {
+          fast.isNotEmpty ||
+          (pluginId == KernelPluginManager.genericAcpId &&
+              plugin.health.status == KernelHealthStatus.ready)) {
         onModelsChanged?.call(models, efforts, contexts: contexts, fast: fast);
+      }
+      if (pluginId == KernelPluginManager.genericAcpId &&
+          plugin.health.status == KernelHealthStatus.ready &&
+          plugin is SelectsEffort) {
+        final model = s.model.selected;
+        final choices = efforts[model] ?? efforts['*'] ?? const [];
+        final level = (plugin as SelectsEffort).effort.selected;
+        final effort = choices.any((o) => o.id == level) ? level : null;
+        final settings = {
+          'model': model,
+          'effort': effort,
+          'options': _acpOptions(choices),
+        };
+        final encoded = jsonEncode(settings);
+        if (_reportedAcpModelSettings != encoded) {
+          _reportedAcpModelSettings = encoded;
+          _model = model;
+          _effort = effort;
+          _emit({
+            'type': 'system',
+            'subtype': 'acp_model_settings_changed',
+            ...settings,
+          });
+        }
       }
     }
     _syncPermissionMode();
@@ -1865,7 +1969,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     final plugin = _plugin;
     if (plugin == null || _appliedPermissionForMode == _mode) return;
     var applied = false;
-    if (_hasCapability(plugin, KernelCapability.mode) &&
+    if (pluginId != KernelPluginManager.genericAcpId &&
+        _hasCapability(plugin, KernelCapability.mode) &&
         plugin is SelectsMode) {
       final modeSource = (plugin as SelectsMode).mode;
       if (_mode == 'plan') {
@@ -2126,12 +2231,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     for (final task in reported.values) {
       if (task.status != CommandStatus.running) continue;
       final previous = _backgroundCommands[task.id]?.task;
+      final previousTool = _backgroundCommands[task.id]?.toolId;
       // Tool ids are rewritten by the transport. Retain that id across turns
       // because the per-turn call map is reset before the next prompt.
-      final toolId =
-          _backgroundCommands[task.id]?.toolId ??
-          _calls[task.toolUseId]?.claudeId ??
-          task.toolUseId;
+      final toolId = previous != null && previous.toolUseId == task.toolUseId
+          ? previousTool
+          : _calls[task.toolUseId]?.claudeId ?? task.toolUseId;
       _backgroundCommands[task.id] = (task: task, toolId: toolId);
       if (previous == null) {
         _emit({
@@ -2145,7 +2250,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'stoppable': task.stoppable,
           'output_file': ?task.outputFile,
         });
-      } else if (previous.summary != task.summary ||
+      } else if (previousTool != toolId ||
+          previous.summary != task.summary ||
           previous.description != task.description ||
           previous.stoppable != task.stoppable ||
           previous.outputFile != task.outputFile) {
@@ -2154,6 +2260,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'subtype': 'task_updated',
           'task_id': task.id,
           'patch': {
+            if (previousTool != toolId) 'tool_use_id': toolId,
             'summary': ?task.summary,
             'description': task.description,
             'stoppable': task.stoppable,
@@ -2179,6 +2286,13 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     required bool streaming,
     required bool completed,
   }) {
+    if (pluginId == KernelPluginManager.genericAcpId &&
+        (item is AgentItem ||
+            id.startsWith('acp_session_message_') ||
+            item is TerminalItem && id.startsWith('acp_terminal_item_'))) {
+      _acpSnapshot(id, item);
+      return;
+    }
     switch (item) {
       case UserMessageItem() || LiveStatusItem() || KernelSwitchItem():
         return;
@@ -2299,6 +2413,16 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   void _handleItemRemoved(String id) {
+    if (_acpItems.remove(id)) {
+      _pendingAcpSnapshots.remove(id);
+      _emit(_store.append({
+        'type': 'system',
+        'subtype': 'acp_transcript',
+        'item_id': id,
+        'removed': true,
+      }));
+      return;
+    }
     final msg = _activeMessage;
     final block = msg?.byItemId[id];
     if (block == null &&
@@ -2851,6 +2975,57 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     return hunks;
   }
 
+  // AgentItem already contains the nested transcript. Routing its children
+  // through top-level Claude tool calls would interleave parallel streams.
+  final _acpItems = <String>{};
+  final _pendingAcpSnapshots = <String, Map<String, Object?>>{};
+
+  // ChatCodec targets phones, where long outputs are abbreviated and tool
+  // arguments are omitted. Keep the desktop fields when saving ACP history.
+  static Map<String, Object?> _encodeAcpItem(ChatItem item) => switch (item) {
+    AgentItem() => {
+      ...ChatCodec.encode(item.copyWith(children: const [])),
+      'children': [for (final child in item.children) _encodeAcpItem(child)],
+    },
+    ToolCallItem() => {
+      ...ChatCodec.encode(item),
+      'callId': ?item.callId,
+      'input': item.input,
+      'output': ?item.output,
+    },
+    TerminalItem() => {...ChatCodec.encode(item), 'output': item.output},
+    _ => ChatCodec.encode(item),
+  };
+
+  void _acpSnapshot(String id, ChatItem item) {
+    final first = _acpItems.add(id);
+    final entry = <String, Object?>{
+      'type': 'system',
+      'subtype': 'acp_transcript',
+      'item_id': id,
+      'item': _encodeAcpItem(item),
+    };
+    _emit(entry);
+    if (_plugin case final LoadsHistory h when h.loadingHistory) return;
+    // Keep the initial position and the latest snapshot, without appending
+    // a growing copy of the whole tree on every streamed token.
+    if (first ||
+        item is AgentItem && item.status != CommandStatus.running ||
+        item is TerminalItem && item.status != CommandStatus.running) {
+      _pendingAcpSnapshots.remove(id);
+      _store.append(entry);
+    } else {
+      _pendingAcpSnapshots[id] = entry;
+    }
+  }
+
+  void _flushAcpSnapshots() {
+    for (final entry in _pendingAcpSnapshots.values) {
+      _store.append(entry);
+    }
+    _pendingAcpSnapshots.clear();
+  }
+
   void _handleAgentItem(
     String itemId,
     AgentItem item, {
@@ -3185,6 +3360,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
           'question': q.prompt,
           'header': q.header,
           'multiSelect': q.allowMultiple,
+          if (pluginId == KernelPluginManager.genericAcpId)
+            'allowOther': q.allowOther,
           'options': [
             for (final opt in q.options)
               {
@@ -3197,6 +3374,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     ];
     final response = await _sendCanUseTool(request.id, {
       'tool_name': 'AskUserQuestion',
+      if (pluginId == KernelPluginManager.genericAcpId && request.title.isNotEmpty)
+        'display_name': request.title,
       'input': {'questions': questions},
       'tool_use_id': _makeToolId('ask_${request.id}'),
       'permission_suggestions': const <Object?>[],
@@ -3657,7 +3836,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
       return cached;
     }
     final generation = _briefGeneration;
-    final Map<String, Object?>? payload;
+    Map<String, Object?>? payload;
     if (launch.ownPrompt) {
       payload = encodeForeignBrief(launch, const ForeignBrief());
     } else if (_briefLoader case final loader?) {
@@ -3711,6 +3890,16 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         });
       }
       payload = encodeForeignBrief(launch, brief);
+    }
+    if (pluginId == KernelPluginManager.genericAcpId && !launch.ownPrompt) {
+      final core = CoreSystemPrompt.current();
+      if (core.coreOverride != null || core.appended != null) {
+        payload = {
+          ...?payload,
+          'coreOverride': ?core.coreOverride,
+          'coreAppend': ?core.appended,
+        };
+      }
     }
     if (generation == _briefGeneration) {
       _cachedBriefPayload = payload;
@@ -4368,7 +4557,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   }
 
   Future<void> _flushRemoteStore() async {
-    final flush = _remoteWorkspace?.flushStore;
+    final flush = _flushStore;
     if (flush == null) return;
     try {
       await flush().timeout(const Duration(seconds: 5));
@@ -5209,6 +5398,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
   void close() {
     if (_closed) return;
     _closed = true;
+    _flushAcpSnapshots();
     _queue.clear();
     _hostControlIds.clear();
     _pluginControlIds.clear();
@@ -5247,10 +5437,10 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
     }
     _disposePlugin();
     final rw = _remoteWorkspace;
-    if (rw != null && (rw.flushStore != null || rw.onClose != null)) {
+    if (_flushStore != null || rw?.onClose != null) {
       unawaited(() async {
         await _flushRemoteStore();
-        final onClose = rw.onClose;
+        final onClose = rw?.onClose;
         if (onClose != null) {
           try {
             await onClose().timeout(const Duration(seconds: 5));
@@ -5393,6 +5583,7 @@ class _EditWatchBridge implements EditWatch {
 ({String? remoteSessionId, String? syncedUuid}) _readLatestSyncMarker(
   String filePath, {
   required String pluginId,
+  required String? agentId,
   required List<String> legacyKernelIds,
   String? indexDir,
 }) {
@@ -5406,7 +5597,9 @@ class _EditWatchBridge implements EditWatch {
   ) {
     final type = entry['type'];
     if (type == PluginClaudeTransport.syncType &&
-        matchesKernel(entry['kernelId'])) {
+        matchesKernel(entry['kernelId']) &&
+        (pluginId != KernelPluginManager.genericAcpId ||
+            entry['agentId'] == agentId)) {
       final remote = entry['remoteSessionId'];
       if (remote is! String || remote.isEmpty) {
         return const (remoteSessionId: null, syncedUuid: null);
@@ -5447,9 +5640,9 @@ class _EditWatchBridge implements EditWatch {
           idx.size == stat.size &&
           idx.modified == stat.modified.microsecondsSinceEpoch) {
         final keys = <String>{
-          pluginId == 'antigravity-acp' ? 'antigravity' : pluginId,
+          SessionIndex.syncMarkerKey(pluginId, agentId),
           for (final legacy in legacyKernelIds)
-            legacy == 'antigravity-acp' ? 'antigravity' : legacy,
+            SessionIndex.syncMarkerKey(legacy, agentId),
         };
         int? latestRow;
         for (final key in keys) {
@@ -5486,9 +5679,14 @@ class _EditWatchBridge implements EditWatch {
               line.contains('"${PluginClaudeTransport.legacyAgySyncType}"'))) {
         continue;
       }
-      final decoded = jsonDecode(line);
-      if (decoded is Map<Object?, Object?>) {
-        if (extract(decoded) case final found?) return found;
+      try {
+        final decoded = jsonDecode(line);
+        if (decoded is Map<Object?, Object?>) {
+          if (extract(decoded) case final found?) return found;
+        }
+      } on FormatException {
+        // A partially appended marker must not hide earlier complete records.
+        continue;
       }
     }
   } on Object {
