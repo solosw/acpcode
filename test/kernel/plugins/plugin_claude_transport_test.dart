@@ -10,6 +10,7 @@ import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
+import 'package:baocode/kernel/claude_code/control_channel.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
@@ -438,6 +439,49 @@ void main() {
   });
 
   group('PluginClaudeTransport', () {
+    test(
+      'Generic ACP forwards raw model IDs within the selected Agent',
+      () async {
+        const pluginId = KernelPluginManager.genericAcpId;
+        const agentId = 'agent/with space';
+        const firstModel = 'provider/first';
+        const nextModel = 'provider/next';
+        final temp = Directory.systemTemp.createTempSync('plg-acp-model-');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        final created = <_FakePluginKernel>[];
+        final transport = await PluginClaudeTransport.start(
+          ClaudeLaunch(
+            cwd: temp.path,
+            pluginId: pluginId,
+            model: genericAcpModelId(agentId, firstModel),
+          ),
+          pluginId: pluginId,
+          label: 'Generic ACP',
+          store: SessionStore(sessionId: 'acp-model', cwd: temp.path),
+          createKernel: (context) {
+            final kernel = _FakePluginKernel(context);
+            created.add(kernel);
+            return kernel;
+          },
+        );
+        addTearDown(() async {
+          transport.close();
+          await transport.exited;
+        });
+        final control = ControlChannel(transport.write);
+        final sub = transport.messages.listen(control.receive);
+        addTearDown(sub.cancel);
+        await control.request('initialize', {});
+        expect(created.single.context.settings['acpAgentId'], agentId);
+        expect(created.single.context.settings['model'], firstModel);
+
+        await control.request('set_model', {
+          'model': genericAcpModelId(agentId, nextModel),
+        });
+        expect(created.single.selectedModels, [nextModel]);
+      },
+    );
+
     test('streams exact event sequence without duplicate ClaudeTranslator items, omits thinking from SessionStore, and writes sync marker', () async {
       final temp = Directory.systemTemp.createTempSync('plg-transport-');
       addTearDown(() => temp.deleteSync(recursive: true));

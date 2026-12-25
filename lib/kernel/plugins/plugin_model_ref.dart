@@ -22,6 +22,33 @@ String? parseGenericAcpAgentModel(String modelId) {
   return id.isEmpty ? null : id;
 }
 
+const _genericAcpModelPrefix = 'agent-model:';
+
+String genericAcpModelId(String agentId, String modelId) =>
+    '$_genericAcpModelPrefix${Uri.encodeComponent(agentId)}/$modelId';
+
+/// The configured Agent and optional model encoded by a Generic ACP option.
+({String agentId, String? modelId})? parseGenericAcpModel(String? id) {
+  if (id == null) return null;
+  final agentId = parseGenericAcpAgentModel(id);
+  if (agentId != null) return (agentId: agentId, modelId: null);
+  if (!id.startsWith(_genericAcpModelPrefix)) return null;
+  final slash = id.indexOf('/', _genericAcpModelPrefix.length);
+  if (slash <= _genericAcpModelPrefix.length || slash == id.length - 1) {
+    return null;
+  }
+  try {
+    return (
+      agentId: Uri.decodeComponent(
+        id.substring(_genericAcpModelPrefix.length, slash),
+      ),
+      modelId: id.substring(slash + 1),
+    );
+  } on ArgumentError {
+    return null;
+  }
+}
+
 const _pluginGroupPrefix = 'plugin:';
 
 /// Builds a model ref selecting [modelId] on [pluginId].

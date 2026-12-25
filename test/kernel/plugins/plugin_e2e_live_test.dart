@@ -10,10 +10,12 @@ import 'package:baocode/customize/customizations.dart';
 import 'package:baocode/kernel/acp/acp_agent.dart';
 import 'package:baocode/kernel/acp_agents.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_translator.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_sdk_tools.dart';
 import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_registry.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/plugins/bun_runtime_io.dart';
 import 'package:baocode/kernel/plugins/kernel_plugin_manager.dart';
@@ -24,6 +26,7 @@ import 'package:baocode/kernel/plugins/plugin_runtime_assets_io.dart';
 import 'package:baocode/kernel/plugins/plugin_skill.dart';
 import 'package:baocode/kernel/plugins/plugin_tools.dart';
 import 'package:baocode/kernel/transcript.dart';
+import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/models/secret_store.dart';
 import 'package:baocode/settings/user_settings.dart';
 import 'package:baocode/swarm/swarm_model.dart';
@@ -452,7 +455,7 @@ void main() {
       );
     });
 
-    test('bundled Generic ACP selects the sole Agent and keeps sessions on their original Agent after retry', () async {
+    test('bundled Generic ACP discovers models per Agent and keeps sessions on their original Agent after retry', () async {
       final agentScript = File(p.join(temp.path, 'test-acp.js'));
       agentScript.writeAsStringSync(r'''
 import { createInterface } from 'node:readline';
@@ -465,9 +468,19 @@ for await (const line of createInterface({ input: process.stdin })) {
     case 'initialize':
       send({ id, result: { protocolVersion: 1, agentCapabilities: {} } });
       break;
-    case 'session/new':
-      send({ id, result: { sessionId: params.cwd } });
+    case 'session/new': {
+      const model = { modelId: 'provider/shared', name: process.argv[2] };
+      send({ id, result: {
+        sessionId: params.cwd,
+        ...(process.env.TEST_ACP_AGENT === 'saved environment'
+          ? { models: { currentModelId: model.modelId, availableModels: [model] } }
+          : { configOptions: [{
+            id: 'model', category: 'model', type: 'select', currentValue: model.modelId,
+            options: [{ value: model.modelId, name: model.name }],
+          }] }),
+      } });
       break;
+    }
     case 'session/prompt':
       send({ method: 'session/update', params: {
         sessionId: params.sessionId,
@@ -534,6 +547,42 @@ for await (const line of createInterface({ input: process.stdin })) {
       expect(manager.genericAcpAgentId, isNull);
       await manager.updateConfig(pluginId, {'agentId': other.id});
       expect(manager.genericAcpAgentId, other.id);
+
+      final previousManager = KernelPluginManager.current;
+      KernelPluginManager.current = manager;
+      addTearDown(() => KernelPluginManager.current = previousManager);
+      final pickerKernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: workspace),
+        providers: ModelProviders.memory(),
+        start: (_) async => fail('Reading model options must not start Claude'),
+      );
+      addTearDown(pickerKernel.dispose);
+      final group = pluginGroupId(pluginId);
+      expect(
+        pickerKernel.model.options
+            .where((o) => o.group?.id == group)
+            .map((o) => o.label),
+        [selected.label, other.label],
+      );
+      await manager.refreshPluginModels(pluginId, cwd: workspace);
+      final options = pickerKernel.model.options.where(
+        (o) => o.group?.id == group,
+      );
+      expect(options.map((o) => o.label), [
+        'Selected Agent · arg with spaces',
+        'Other Agent · other arg',
+      ]);
+      expect(options.map((o) => o.id), [
+        pluginModelRef(
+          pluginId,
+          genericAcpModelId(selected.id, 'provider/shared'),
+        ),
+        pluginModelRef(
+          pluginId,
+          genericAcpModelId(other.id, 'provider/shared'),
+        ),
+      ]);
 
       final retried = first.events.firstWhere(
         (event) =>

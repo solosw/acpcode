@@ -1093,9 +1093,13 @@ class ClaudeCodeKernel
           provider: record.id,
           providerName: record.manifest.label,
           protocol: 'plugin',
-          initialModel: selectedModel == pluginDefaultModelId
-              ? null
-              : selectedModel,
+          initialModel: switch (record.id == KernelPluginManager.genericAcpId
+              ? parseGenericAcpModel(selectedModel)
+              : null) {
+            (:final modelId, agentId: _) => modelId,
+            null =>
+              selectedModel == pluginDefaultModelId ? null : selectedModel,
+          },
           fallbackModel: record.id,
           recordEmptyFailures: false,
           effort: effort,
@@ -4605,7 +4609,7 @@ class ClaudeCodeKernel
       final canonical =
           KernelPluginManager.current?.findByKernelId(ref.pluginId)?.id ??
           ref.pluginId;
-      final agentId = parseGenericAcpAgentModel(ref.modelId);
+      final agentId = parseGenericAcpModel(ref.modelId)?.agentId;
       if (canonical == KernelPluginManager.genericAcpId && agentId != null) {
         return 'plugin:$canonical:agent:$agentId';
       }
@@ -5033,31 +5037,55 @@ class ClaudeCodeKernel
               agent,
         ];
         if (agents.isNotEmpty) {
+          final selected = selectedRef?.pluginId == plugin.id
+              ? parseGenericAcpModel(selectedRef?.modelId)
+              : null;
           for (final agent in agents) {
-            final ref = pluginModelRef(
+            final cached = manager.cachedAcpModelsOf(agent.id);
+            final agentRef = pluginModelRef(
               plugin.id,
               genericAcpAgentModelId(agent.id),
             );
-            if (selectedRef?.pluginId == plugin.id &&
-                selectedRef?.modelId == genericAcpAgentModelId(agent.id)) {
-              sawSelected = true;
+            if (cached.isEmpty || _model == agentRef) {
+              options.add(
+                KernelOption(
+                  agentRef,
+                  agent.label,
+                  Icons.hub_outlined,
+                  agent.description,
+                  iconBuilder: iconBuilder,
+                  group: group,
+                ),
+              );
+              sawSelected |= _model == agentRef;
             }
-            options.add(
-              KernelOption(
-                ref,
-                agent.label,
-                Icons.hub_outlined,
-                agent.description,
-                iconBuilder: iconBuilder,
-                group: group,
-              ),
-            );
+            for (final m in cached) {
+              final ref = pluginModelRef(
+                plugin.id,
+                genericAcpModelId(agent.id, m.id),
+              );
+              sawSelected |= _model == ref;
+              options.add(
+                KernelOption(
+                  ref,
+                  agents.length == 1 ? m.label : '${agent.label} · ${m.label}',
+                  m.icon,
+                  m.description,
+                  caution: m.caution,
+                  iconBuilder: _pluginModelIcon(m, fallback: iconBuilder),
+                  group: group,
+                ),
+              );
+            }
           }
           if (selectedRef?.pluginId == plugin.id && !sawSelected) {
             options.add(
               KernelOption(
                 pluginModelRef(plugin.id, selectedRef!.modelId),
-                selectedRef.modelId,
+                selected?.modelId ??
+                    (selectedRef.modelId == pluginDefaultModelId
+                        ? plugin.manifest.label
+                        : selectedRef.modelId),
                 Icons.hub_outlined,
                 '',
                 iconBuilder: iconBuilder,

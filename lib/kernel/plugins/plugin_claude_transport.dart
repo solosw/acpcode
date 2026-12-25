@@ -280,14 +280,12 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
        _prePlanMode = (launch.permissionMode ?? 'default') == 'plan'
            ? 'default'
            : (launch.permissionMode ?? 'default'),
-       _model =
-           launch.model == pluginDefaultModelId ||
-               parseGenericAcpAgentModel(
-                     parsePluginModelRef(launch.model)?.modelId ?? '',
-                   ) !=
-                   null
-           ? null
-           : launch.model,
+       _model = switch (pluginId == KernelPluginManager.genericAcpId
+           ? parseGenericAcpModel(launch.model)
+           : null) {
+         (:final modelId, agentId: _) => modelId,
+         null => launch.model == pluginDefaultModelId ? null : launch.model,
+       },
        _effort = launch.effort,
        _contextSize = launch.autocompact != null && launch.autocompact! > 0
            ? '${launch.autocompact}'
@@ -446,8 +444,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
 
   String? get _acpAgentId {
     if (pluginId != KernelPluginManager.genericAcpId) return null;
-    final ref = parsePluginModelRef(launch.model);
-    return ref == null ? null : parseGenericAcpAgentModel(ref.modelId);
+    return parseGenericAcpModel(launch.model)?.agentId;
   }
 
   bool _matchesKernelId(Object? id, Object? agentId) {
@@ -761,15 +758,23 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         }
       case 'set_model':
         final raw = request['model'];
-        if (raw is String && raw.isNotEmpty && raw != pluginDefaultModelId) {
-          _model = raw;
+        final target =
+            pluginId == KernelPluginManager.genericAcpId && raw is String
+            ? parseGenericAcpModel(raw)
+            : null;
+        final model = target != null
+            ? target.modelId
+            : (raw is String && raw.isNotEmpty && raw != pluginDefaultModelId
+                  ? raw
+                  : null);
+        if (target == null || target.agentId == _acpAgentId) {
+          _model = model;
           final plugin = _plugin;
           if (plugin case final SelectsModel s
-              when _hasCapability(plugin, KernelCapability.model)) {
-            s.model.select(raw);
+              when model != null &&
+                  _hasCapability(plugin, KernelCapability.model)) {
+            s.model.select(model);
           }
-        } else if (raw == pluginDefaultModelId || raw == null) {
-          _model = null;
         }
         _respond(id);
       case 'set_permission_mode':
@@ -1430,9 +1435,7 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
             cwd: launch.cwd,
           );
     final settings = <String, String>{
-      ...?_acpAgentId == null
-          ? null
-          : {'acpAgentId': _acpAgentId!},
+      ...?_acpAgentId == null ? null : {'acpAgentId': _acpAgentId!},
       if (_model case final m? when m.isNotEmpty) 'model': m,
       if (_effort case final e? when e.isNotEmpty) 'effort': e,
       if (_contextSize case final c? when c.isNotEmpty) 'context': c,

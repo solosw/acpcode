@@ -64,6 +64,10 @@ Future<ClaudeCodeTransport> startPluginTransport(
     );
   }
   final canonicalId = record.id;
+  final agentId = canonicalId == KernelPluginManager.genericAcpId
+      ? (parseGenericAcpModel(launch.model)?.agentId ??
+            manager.genericAcpAgentId)
+      : null;
   final isRemote = remoteHost != null && remoteHost.isNotEmpty;
   if (isRemote && processOverride == null) {
     final bridge = manager.remoteBridge;
@@ -119,6 +123,7 @@ Future<ClaudeCodeTransport> startPluginTransport(
         contexts: contexts,
         fast: fast,
         host: isRemote ? remoteHost : null,
+        agentId: agentId,
       );
     },
   );

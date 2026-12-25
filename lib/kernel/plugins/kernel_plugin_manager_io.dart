@@ -259,6 +259,15 @@ class IoKernelPluginManager extends KernelPluginManager {
       _cachedModels[_scopeKey(_canonicalId(pluginId), host)] ?? const [];
 
   @override
+  List<KernelOption> cachedAcpModelsOf(String agentId) =>
+      _cachedModels[_modelScopeKey(
+        KernelPluginManager.genericAcpId,
+        null,
+        agentId,
+      )] ??
+      const [];
+
+  @override
   Map<String, List<KernelOption>> cachedEffortsOf(
     String pluginId, {
     String? host,
@@ -377,7 +386,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     super.dispose();
   }
 
-  void _acpAgentsChanged() => _notify();
+  void _acpAgentsChanged() {
+    _clearModelState(KernelPluginManager.genericAcpId, includeCache: true);
+    _notify();
+  }
 
   void _notify() {
     if (!_disposed) notifyListeners();
@@ -821,13 +833,17 @@ class IoKernelPluginManager extends KernelPluginManager {
     return future;
   }
 
-  Future<void> _refreshPluginModels(String pluginId, {String? cwd}) async {
+  Future<void> _refreshPluginModels(
+    String pluginId, {
+    String? cwd,
+    String? agentId,
+  }) async {
     final record = _find(pluginId);
     if (record == null || _disposed) return;
     final (host, scopedCwd) = _resolveScope(cwd);
     final isRemote = host != null && host.isNotEmpty;
     final canonicalId = record.id;
-    final key = _scopeKey(canonicalId, host);
+    final key = _modelScopeKey(canonicalId, host, agentId);
 
     _loadingModels.add(key);
     _modelLoadErrors.remove(key);
@@ -838,6 +854,32 @@ class IoKernelPluginManager extends KernelPluginManager {
     Timer? timer;
     Timer? settleTimer;
     try {
+      if (canonicalId == KernelPluginManager.genericAcpId && agentId == null) {
+        final agents = _acpAgents?.agents.where((agent) {
+          final config = isRemote
+              ? agent.hostConfigurations[host] ?? agent
+              : agent;
+          return config.command.trim().isNotEmpty || config.registry != null;
+        }).toList();
+        if (agents != null && agents.isNotEmpty) {
+          await Future.wait([
+            for (final agent in agents)
+              _refreshPluginModels(canonicalId, cwd: cwd, agentId: agent.id),
+          ]);
+          if (_disposed) return;
+          _loadedModels.add(key);
+          for (final agent in agents) {
+            if (_modelLoadErrors[_modelScopeKey(canonicalId, host, agent.id)]
+                case final error?) {
+              _modelLoadErrors[key] = error;
+            } else {
+              _modelLoadErrors.remove(key);
+              break;
+            }
+          }
+          return;
+        }
+      }
       if (!isRemote) {
         await _ensureLocalRuntimeIfNeeded(canonicalId);
         if (_disposed) return;
@@ -851,8 +893,9 @@ class IoKernelPluginManager extends KernelPluginManager {
       if (_disposed) return;
 
       final shouldTryRpc =
-          process.negotiatedProtocolVersion >= 2 ||
-          current.manifest.capabilities.contains(KernelCapability.auth);
+          agentId == null &&
+          (process.negotiatedProtocolVersion >= 2 ||
+              current.manifest.capabilities.contains(KernelCapability.auth));
       if (shouldTryRpc) {
         try {
           final rpcResult = await process.getModels(
@@ -914,7 +957,7 @@ class IoKernelPluginManager extends KernelPluginManager {
 
       kernel = createSession(
         canonicalId,
-        KernelContext(cwd: resolvedCwd),
+        KernelContext(cwd: resolvedCwd, settings: {'acpAgentId': ?agentId}),
         remoteHost: isRemote ? host : null,
       );
       if (kernel == null) return;
@@ -950,11 +993,12 @@ class IoKernelPluginManager extends KernelPluginManager {
       final efforts = kernel.effortOptionsByModel;
       final contexts = kernel.contextOptionsByModel;
       final fast = kernel.fastOptionsByModel;
-      final failed = kernel.health.status == KernelHealthStatus.failed;
+      final status = kernel.health.status;
       if (models.isNotEmpty ||
           efforts.isNotEmpty ||
           contexts.isNotEmpty ||
-          fast.isNotEmpty) {
+          fast.isNotEmpty ||
+          (agentId != null && status == KernelHealthStatus.ready)) {
         recordPluginModels(
           canonicalId,
           models,
@@ -962,8 +1006,9 @@ class IoKernelPluginManager extends KernelPluginManager {
           contexts: contexts,
           fast: fast,
           host: host,
+          agentId: agentId,
         );
-      } else if (failed) {
+      } else if (status == KernelHealthStatus.failed) {
         _modelLoadErrors[key] = _sanitizeMessage(
           kernel.health.message ?? 'Could not load models.',
         );
@@ -992,9 +1037,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     Map<String, List<KernelOption>> contexts = const {},
     Map<String, List<KernelOption>> fast = const {},
     String? host,
+    String? agentId,
   }) {
     final canonicalId = _canonicalId(pluginId);
-    final key = _scopeKey(canonicalId, host);
+    final key = _modelScopeKey(canonicalId, host, agentId);
     final normalizedModels = List<KernelOption>.unmodifiable(models);
     final normalizedEfforts = Map<String, List<KernelOption>>.unmodifiable({
       for (final MapEntry(:key, :value) in efforts.entries)
@@ -1031,6 +1077,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (contextsChanged) _cachedContexts[key] = normalizedContexts;
     if (fastChanged) _cachedFast[key] = normalizedFast;
     if ((modelsChanged || effortsChanged || contextsChanged || fastChanged) &&
+        agentId == null &&
         (host == null || host.isEmpty)) {
       _scheduleSaveModelsCache();
     }
@@ -2125,6 +2172,11 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   static String _scopeKey(String id, String? host) =>
       host == null || host.isEmpty ? id : '$host\x00$id';
+
+  static String _modelScopeKey(String id, String? host, String? agentId) =>
+      agentId == null
+      ? _scopeKey(id, host)
+      : '${host ?? ''}\x00$agentId\x00$id';
 
   String _canonicalId(String id) => _find(id)?.id ?? id;
 

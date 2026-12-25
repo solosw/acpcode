@@ -1,5 +1,6 @@
 | 时间 | 文件夹 | 内容 |
 | --- | --- | --- |
+| 2026-12-24 23:50 +0800 | `lib/kernel/plugins`、`lib/kernel/claude_code`、`test/kernel/plugins` | 修复 Generic ACP 会话菜单只显示 Agent 的问题。模型按 Agent 发现和缓存，区分同名模型，兼容已有 Agent 选择。同一 Agent 内切换模型沿用当前会话，Agent 不上报模型时可使用默认模型。用打包宿主和 Bun 验证旧版 models 及新版 configOptions。定向测试 89 通过，2 项因外部 CLI 不在测试路径而跳过，严格静态分析通过。改动在本地工作区。 |
 | 2026-12-23 14:19 +0800 | `main`、`origin/main`、`v2.1.5`、GitHub | 已将 `release: 2.1.5` 提交 `0b8334395861fa24756519d898292fa0cf9a9c97` 推送到 `origin/main`，并创建、推送 `v2.1.5` 标签。远程 `main` 和标签均核对指向该提交，工作区干净。远程提示仓库迁移到 `solosw/acpcode`，本次未修改 origin URL。当前环境没有 `gh` 命令，未能通过 CLI 查询 Actions 或 GitHub Release 页面。 |
 | 2026-12-23 14:17 +0800 | `main`、`pubspec.yaml`、`lib/update/version.dart`、`release-notes`、`site` | 版本由 `2.1.4+70` 提升到 `2.1.5+71`。整理并生成中英文发布说明和站点 changelog。`flutter test test/update/version_test.dart test/tool/build_changelog_test.dart` 通过，共 8 项。`git diff --check` 通过。版本变更已准备提交，暂未创建或推送 `v2.1.5` 标签。 |
 | 2026-12-23 14:04 +0800 | `main`、`origin/main`、GitHub Actions | 按用户要求将工作区全部改动（含 `.solcode/solcode.md`）提交为 `b1ab3065`，提交信息为 `feat: integrate generic ACP agents`，已推送到 `origin/main`。远程提示仓库迁移到 `solosw/acpcode`，但推送成功。GitHub Actions Checks run `51262191635` 已由 push 触发并以 `success` 完成。 |

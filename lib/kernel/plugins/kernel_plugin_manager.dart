@@ -142,6 +142,9 @@ abstract class KernelPluginManager extends ChangeNotifier {
   List<KernelOption> cachedModelsOf(String pluginId, {String? host}) =>
       const [];
 
+  /// Model choices reported by a configured Generic ACP Agent.
+  List<KernelOption> cachedAcpModelsOf(String agentId) => const [];
+
   /// Cached effort options reported by [pluginId] (optionally scoped to remote
   /// [host]), keyed by model id or `'*'` for the default list shared across
   /// models.
@@ -192,6 +195,7 @@ abstract class KernelPluginManager extends ChangeNotifier {
     Map<String, List<KernelOption>> contexts = const {},
     Map<String, List<KernelOption>> fast = const {},
     String? host,
+    String? agentId,
   }) {}
 
   /// Resolves display label and icon builder for a plugin endpoint [id]
